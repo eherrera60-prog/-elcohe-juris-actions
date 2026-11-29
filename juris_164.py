@@ -1089,6 +1089,7 @@ async def search_scj_candidates(
                 # La búsqueda institucional es exploratoria.
                 # No acredita por sí misma pertinencia jurídica.
                 candidatos_evaluados = []
+                candidatos_baja_pertinencia = []
                 stopwords = {
                     "de", "del", "la", "el", "los", "las",
                     "por", "en", "un", "una", "y", "que",
@@ -1099,14 +1100,29 @@ async def search_scj_candidates(
 
                 ranked_archive = []
                 for item in archive["results"]:
-                    title = fold(str(item.get("title") or ""))
+                    title = fold(str(item.get("discovery_title") or item.get("title") or ""))
                     title_terms = set(re.findall(r"[a-z0-9]+", title))
                     relevance = len(query_terms & title_terms) / max(
                         len(query_terms), 1
                     )
+                    query_identifier = canonical_scj_identifier(normalized_query)
+                    candidate_identifier = canonical_scj_identifier(
+                        str(item.get("decision_number") or "")
+                    )
+                    exact_identifier = bool(
+                        query_identifier
+                        and query_identifier == candidate_identifier
+                    )
+                    item = dict(item)
+                    item["exact_identifier_match"] = exact_identifier
                     ranked_archive.append((relevance, item))
 
-                ranked_archive.sort(key=lambda pair: -pair[0])
+                ranked_archive.sort(
+                    key=lambda pair: (
+                        not pair[1]["exact_identifier_match"],
+                        -pair[0],
+                    )
+                )
 
                 for relevance, candidato in ranked_archive[:limit]:
                     candidato = dict(candidato)
@@ -1118,16 +1134,30 @@ async def search_scj_candidates(
                     candidato["relevance_status"] = "NOT_VERIFIED"
                     candidato["legal_relevance_verified"] = False
                     candidato["relevance_review_required"] = True
-                    candidatos_evaluados.append(candidato)
+                    if candidato["exact_identifier_match"]:
+                        candidato["preliminary_relevance"] = "EXACT_IDENTIFIER_MATCH"
+                    if candidato["exact_identifier_match"] or relevance >= 0.5:
+                        candidatos_evaluados.append(candidato)
+                    else:
+                        candidatos_baja_pertinencia.append(candidato)
                 return {
                     **response_data,
                     "official_results_reported": reported_count,
-                    "status": "CANDIDATES_FOUND",
+                    "status": (
+                        "CANDIDATES_FOUND" if candidatos_evaluados
+                        else "NO_RELEVANT_CANDIDATES"
+                    ),
                     "results": candidatos_evaluados,
+                    "low_relevance_candidates": candidatos_baja_pertinencia,
+                    "archive_filters_verified": False,
                     "relevance_status": "NOT_VERIFIED",
                     "legal_relevance_verified": False,
                     "relevance_review_required": True,
-                    "message": archive["message"],
+                    "message": (
+                        archive["message"] if candidatos_evaluados else
+                        "Se localizaron candidatos de baja coincidencia "
+                        "tematica. No se confirma jurisprudencia pertinente."
+                    ),
                     "note": (
                         "El buscador principal no devolvió registros. Los enlaces "
                         "del sitio institucional son candidatos; verifique el PDF "

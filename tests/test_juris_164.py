@@ -1811,6 +1811,73 @@ dicta la siguiente sentencia.
         self.assertEqual(result["results"][0]["decision_number"], "SCJ-TS-2024-01248")
         self.assertFalse(result["results"][0]["official_document_verified"])
 
+    def test_scj_archive_separates_low_relevance_candidates(self):
+        portal = b"""<html><select id="cbSala"></select><select id="cbMateria"></select>
+          <select id="cbAno"></select></html>"""
+        response_body = b'{"recordsFiltered":0,"recordsTotal":0,"data":[]}'
+
+        class FakeResponse:
+            status_code = 200
+
+            def __init__(self, content, content_type):
+                self.content = content
+                self.headers = {"content-type": content_type}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def aiter_bytes(self):
+                yield self.content
+
+            def raise_for_status(self):
+                return None
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            def stream(self, method, url, **kwargs):
+                if method == "GET":
+                    return FakeResponse(portal, "text/html")
+                return FakeResponse(response_body, "application/json")
+
+        candidate = {
+            "status": "CANDIDATE",
+            "court": "SCJ",
+            "decision_number": "SCJ-TS-2024-01248",
+            "source_url": "https://transparencia.poderjudicial.gob.do/judgment.pdf",
+            "source_status": "NOT_VERIFIED",
+            "official_document_verified": False,
+            "ratio_decidendi_verified": False,
+        }
+        archive = {
+            "status": "CANDIDATES_FOUND",
+            "search_url": "https://poderjudicial.gob.do/",
+            "results": [candidate],
+            "message": "El buscador institucional localizó un PDF candidato.",
+        }
+        with patch("app.validate_official_url"), \
+             patch("juris_164.httpx.AsyncClient", FakeClient), \
+             patch("juris_164._search_scj_official_archive", new=AsyncMock(return_value=archive)):
+            result = asyncio.run(search_scj_candidates("responsabilidad civil por el hecho de las cosas", limit=3))
+
+        self.assertEqual(result["status"], "NO_RELEVANT_CANDIDATES")
+        self.assertEqual(result["results"], [])
+        self.assertEqual(len(result["low_relevance_candidates"]), 1)
+        self.assertFalse(
+            result["low_relevance_candidates"][0]["official_document_verified"]
+        )
+
+
     def test_scj_candidate_without_document_url_uses_exact_archive_link(self):
         portal = b"""<html><select id="cbSala">
           <option value="1">Primera Sala</option>

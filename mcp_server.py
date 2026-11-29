@@ -325,14 +325,34 @@ def install_mcp(
         """Ejecuta la búsqueda oficial SCJ; los resultados son candidatos, no decisiones verificadas."""
         if not 2 <= len(q.strip()) <= 240 or not 1 <= limit <= 20:
             raise ValueError("q debe tener entre 2 y 240 caracteres y limit entre 1 y 20.")
-        result = await search_scj(
-            q=q,
-            chamber=chamber,
-            matter=matter,
-            year_from=year_from,
-            year_to=year_to,
-            limit=limit,
-        )
+        from fastapi import HTTPException
+
+        try:
+            result = await search_scj(
+                q=q,
+                chamber=chamber,
+                matter=matter,
+                year_from=year_from,
+                year_to=year_to,
+                limit=limit,
+            )
+        except HTTPException as exc:
+            return {
+                "query": q,
+                "status": (
+                    "INVALID_FILTERS"
+                    if exc.status_code in (400, 422)
+                    else "SEARCH_FAILED"
+                ),
+                "http_status": exc.status_code,
+                "detail": exc.detail,
+                "results": [],
+                "candidate_located": False,
+                "document_recovered": False,
+                "official_source_verified": False,
+                "ratio_decidendi_verified": False,
+                "review_required": True,
+            }
         return {
             **result,
             "candidate_located": bool(result.get("results")),
