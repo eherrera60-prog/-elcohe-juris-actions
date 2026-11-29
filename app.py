@@ -1868,6 +1868,9 @@ app.openapi = _openapi_schema
 from web_client_165 import router as web_client_router
 from portal_validation_165 import router as portal_validation_router
 app.include_router(web_client_router)
+
+from public_pages_165 import router as public_pages_router
+app.include_router(public_pages_router)
 app.include_router(portal_validation_router)
 
 # MCP is mounted on the existing authenticated service to reuse its REST handlers

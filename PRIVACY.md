@@ -1,6 +1,6 @@
-# Política de Privacidad — ELCOHE-JURIS RD Jurisprudence Actions
+# Política de privacidad — ELCOHE-JURIS RD
 
-**Última actualización:** 29 de octubre de 2026
+**Última actualización:** 29 de noviembre de 2026
 
 ELCOHE-JURIS RD Jurisprudence Actions es un servicio técnico destinado a apoyar la búsqueda, localización y verificación de fuentes jurídicas públicas de la República Dominicana, en particular jurisprudencia de la Suprema Corte de Justicia (SCJ) y del Tribunal Constitucional (TC).
 
@@ -59,8 +59,34 @@ ELCOHE-JURIS RD es una herramienta de apoyo a la investigación jurídica. La ve
 
 Esta política podrá actualizarse cuando cambien las funciones del servicio, su infraestructura o los requisitos aplicables. La versión vigente será la publicada en el repositorio oficial del proyecto.
 
-## 9. Contacto
 
-Para consultas sobre esta política o sobre el funcionamiento del servicio, utilice el repositorio oficial de ELCOHE-JURIS RD en GitHub:
+## 9. Responsable y contacto
 
-https://github.com/eherrera60-prog/-elcohe-juris-actions
+Responsable: Elvin C. Herrera Martínez,
+abogado y profesor universitario.
+
+Correo: elcohejurisrd@gmail.com
+
+## 10. Derechos y confidencialidad
+
+Los usuarios podrán solicitar acceso, rectificación,
+actualización o supresión de sus datos, conforme a
+la legislación aplicable, incluida la Ley núm. 172-13
+de la República Dominicana.
+
+Las solicitudes serán evaluadas considerando la
+identidad del solicitante, las obligaciones legales
+y las necesidades legítimas de conservación.
+
+Se recomienda no introducir datos personales
+innecesarios, información confidencial de clientes
+ni documentos sujetos al secreto profesional.
+
+Cuando el servicio se utilice mediante plataformas
+externas, también serán aplicables las políticas
+de privacidad de dichas plataformas.
+
+Los proveedores de infraestructura pueden incluir
+Render, Auth0 y servicios de PostgreSQL. Los plazos
+específicos de conservación dependen de la
+configuración y las obligaciones aplicables.

@@ -286,6 +286,10 @@ async def require_active_user(
 ) -> dict:
     if token is None and (request.method, request.url.path) in {
         ("GET", "/"),
+        ("GET", "/about"),
+        ("GET", "/privacy"),
+        ("GET", "/terms"),
+        ("GET", "/support"),
         ("GET", "/auth/login"),
         ("GET", "/oauth/authorize"),
         ("POST", "/oauth/token"),
