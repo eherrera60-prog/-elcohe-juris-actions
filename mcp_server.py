@@ -1,4 +1,5 @@
 from __future__ import annotations
+from mcp.types import ToolAnnotations
 
 import base64
 import re
@@ -293,7 +294,12 @@ def install_mcp(
     register_decision,
     register_request_model,
 ) -> None:
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        openWorldHint=False,
+        idempotentHint=True,
+    ))
     def health_check() -> dict:
         """Comprueba el estado del servicio MCP ELCOHE-JURIS RD."""
         return {
@@ -302,7 +308,12 @@ def install_mcp(
             "version": APP_VERSION,
         }
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        openWorldHint=True,
+        idempotentHint=False,
+    ))
     async def search_tc_decisions(
         q: str,
         year: int | None = None,
@@ -313,7 +324,12 @@ def install_mcp(
             raise ValueError("q debe tener entre 2 y 240 caracteres y limit entre 1 y 20.")
         return await search_tc(q=q, year=year, limit=limit)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        openWorldHint=True,
+        idempotentHint=True,
+    ))
     async def search_scj_decisions(
         q: str,
         chamber: str | None = None,
@@ -365,7 +381,12 @@ def install_mcp(
             "review_required": True,
         }
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        openWorldHint=False,
+        idempotentHint=True,
+    ))
     def prepare_scj_search(
         q: str,
         chamber: str | None = None,
@@ -382,7 +403,12 @@ def install_mcp(
             year_to=year_to,
         )
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        openWorldHint=True,
+        idempotentHint=True,
+    ))
     async def recover_official_pdf(
         url: str,
         expected_court: str,
@@ -492,7 +518,12 @@ def install_mcp(
             "review_required": True,
         }
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        openWorldHint=True,
+        idempotentHint=True,
+    ))
     async def extract_decision_passages(
         url: str,
         expected_court: str,
@@ -510,7 +541,12 @@ def install_mcp(
         )
         return await extract_passages(request)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        openWorldHint=True,
+        idempotentHint=True,
+    ))
     async def propose_ratio_decidendi(
         url: str,
         expected_court: str,
@@ -604,7 +640,12 @@ def install_mcp(
             ),
         }
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=True,
+        openWorldHint=True,
+        idempotentHint=False,
+    ))
     async def register_verified_decision(
         url: str,
         expected_court: str,
@@ -634,7 +675,12 @@ def install_mcp(
         )
         return await register_decision(request)
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        openWorldHint=False,
+        idempotentHint=False,
+    ))
     def get_verified_decisions(
         q: str,
         court: str | None = None,
@@ -662,7 +708,12 @@ def install_mcp(
             "retrieval_mode": "POSTGRESQL_VERIFIED_DOCUMENTS",
         }
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        openWorldHint=False,
+        idempotentHint=False,
+    ))
     def get_verified_decision_document(decision_id: int) -> dict:
         """Recupera bytes PDF almacenados en PostgreSQL tras verificar nuevamente su SHA-256."""
         try:
@@ -701,7 +752,12 @@ def install_mcp(
         document["retrieval_mode"] = "POSTGRESQL_PERSISTED_PDF"
         return document
 
-    @mcp.tool()
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        openWorldHint=True,
+        idempotentHint=True,
+    ))
     async def verify_official_document(
         url: str,
         expected_court: str | None = None,
