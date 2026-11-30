@@ -35,3 +35,17 @@ OfficialDecisionNumber = Annotated[
         pattern=OFFICIAL_DECISION_NUMBER_PATTERN,
     ),
 ]
+
+
+def canonical_tc_identifier(value: str) -> str | None:
+    """Normalize an unambiguous TC identifier."""
+    import re
+    match = re.fullmatch(
+        r"(?:TC\s*[/_-]\s*)?(\d{1,4})\s*[/_-]\s*(\d{2})",
+        value.strip(),
+        flags=re.I,
+    )
+    if not match:
+        return None
+    number, year = match.groups()
+    return f"TC/{number.zfill(4)}/{year}"

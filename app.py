@@ -1404,7 +1404,16 @@ async def search_tc_recovery(
     year: int | None = Query(default=None, ge=2012, le=2100),
     limit: int = Query(default=10, ge=1, le=20),
 ):
+    from decision_number import canonical_tc_identifier
+
     query = normalize_space(q)
+    exact = canonical_tc_identifier(query)
+    if exact:
+        query = exact
+        if year is not None and year % 100 != int(exact[-2:]):
+            raise HTTPException(
+                422, "El año no coincide con el número de sentencia."
+            )
     if len(query) < 2:
         raise HTTPException(422, "q debe contener al menos dos caracteres no blancos.")
     from registry import find_verified_tc_references
@@ -1414,6 +1423,13 @@ async def search_tc_recovery(
         query, year, limit, primary_only=True
     )
     official_results = official.get("results", [])
+    if exact:
+        official_results = [
+            item for item in official_results
+            if canonical_tc_identifier(
+                str(item.get("decision_number") or "")
+            ) == exact
+        ]
     if official_results:
         indexed = {
             "status": "NOT_RUN",
@@ -1428,6 +1444,13 @@ async def search_tc_recovery(
     else:
         indexed = await search_tc_index(query, year, limit)
         results = indexed.get("results", [])
+        if exact:
+            results = [
+                item for item in results
+                if canonical_tc_identifier(
+                    str(item.get("decision_number") or "")
+                ) == exact
+            ]
         if results:
             status = "CANDIDATES_FOUND"
             message = indexed["message"]
@@ -1438,6 +1461,13 @@ async def search_tc_recovery(
             status = official.get("status", "ACCESS_FAILED")
             message = official.get("message", indexed["message"])
     verified = find_verified_tc_references(query, limit)
+    if exact:
+        verified = [
+            item for item in verified
+            if canonical_tc_identifier(
+                str(item.get("decision_number") or "")
+            ) == exact
+        ]
     if year is not None:
         verified = [
             item for item in verified
@@ -1446,6 +1476,14 @@ async def search_tc_recovery(
     if not results and verified:
         status = "VERIFIED_DOCUMENTS_FOUND"
         message = "Se encontraron documentos TC verificados previamente en el registro persistente."
+
+    if exact and not results and not verified:
+        if official.get("status") == "CANDIDATES_FOUND":
+            status = "NO_EXACT_MATCH"
+            message = (
+                "No se recuperó una coincidencia exacta. "
+                "Esto no demuestra la inexistencia de la sentencia."
+            )
 
     return {
         "query": query,

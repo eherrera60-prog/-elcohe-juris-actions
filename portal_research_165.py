@@ -8,7 +8,10 @@ from urllib.parse import parse_qs
 
 import httpx
 from fastapi import HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
+from starlette.concurrency import run_in_threadpool
+from decision_number import canonical_tc_identifier
+from urllib.parse import urlsplit
 from web_client_165 import router, active_session, HEADERS
 
 PAGE_HEADERS = {
@@ -159,9 +162,19 @@ def field(name, required):
     kind = "number" if name in NUMERIC else (
         "url" if name in {"url", "official_pdf_url"} else "text"
     )
+    attrs = ""
+    if name == "q":
+        attrs = " placeholder='Ej.: TC/0019/24 o tema jurídico'"
+    elif name == "year":
+        attrs = " min='2012' max='2100' placeholder='2024'"
+    elif name in {"year_from", "year_to"}:
+        attrs = " min='1908' max='2100'"
+    elif name in NUMERIC:
+        attrs = " min='1'"
+
     return (
         f"<label>{label}<input name='{name}' "
-        f"type='{kind}'{req}></label>"
+        f"type='{kind}'{req}{attrs}></label>"
     )
 
 @router.get("/portal/research", include_in_schema=False)
@@ -258,6 +271,39 @@ async def execute_research(request: Request):
 
         payload[name] = value
 
+    for key in ("year", "year_from", "year_to"):
+        if key in payload:
+            minimum = 2012 if key == "year" else 1908
+            if not minimum <= payload[key] <= 2100:
+                return page(
+                    "Datos incorrectos",
+                    "<p>Introduzca un año válido de cuatro dígitos.</p>"
+                    "<a href='/portal/research'>Corregir consulta</a>",
+                    status=400,
+                )
+
+    if "limit" in payload:
+        maximum = {"registry": 100, "foundations": 30}.get(
+            operation, 20
+        )
+        if not 1 <= payload["limit"] <= maximum:
+            raise HTTPException(400, "Cantidad de resultados inválida.")
+
+    if operation == "tc":
+        exact = canonical_tc_identifier(payload["q"])
+        if exact:
+            payload["q"] = exact
+            if (
+                "year" in payload
+                and payload["year"] % 100 != int(exact[-2:])
+            ):
+                return page(
+                    "Datos incorrectos",
+                    "<p>El año no coincide con el número de sentencia.</p>"
+                    "<a href='/portal/research'>Corregir consulta</a>",
+                    status=400,
+                )
+
     kwargs = {"params": payload} if method == "GET" else {"json": payload}
 
     try:
@@ -280,18 +326,21 @@ async def execute_research(request: Request):
                 timeout=90
             )
         status = result.status_code
+        structured = None
 
         if status >= 500:
             output = "El servicio no pudo completar la consulta."
         else:
             try:
+                structured = result.json()
                 output = json.dumps(
-                    result.json(), ensure_ascii=False, indent=2
+                    structured, ensure_ascii=False, indent=2
                 )
             except ValueError:
                 output = "Respuesta no JSON."
 
     except (httpx.HTTPError, TimeoutError):
+        structured = None
         status = 504
         output = "No pudo completarse la consulta."
 
@@ -301,7 +350,147 @@ async def execute_research(request: Request):
     return page(
         title,
         f"<p>Estado del servicio: HTTP {status}</p>"
-        f"<pre>{escape(output)}</pre>"
+        + render_result(structured, output, status) +
         "<p><a href='/portal/research'>Nueva consulta</a></p>",
         status=status if 400 <= status <= 599 else 200,
+    )
+
+
+def official_link(value):
+    from app import allowed_host
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme == "https"
+            and not parsed.username
+            and not parsed.password
+            and parsed.port in (None, 443)
+            and allowed_host(parsed.hostname or "")
+        ):
+            return value
+    except ValueError:
+        pass
+    return None
+
+
+def render_result(data, output, status):
+    if status >= 400:
+        return (
+            "<div class='notice'>No pudo completarse la consulta. "
+            "Revise los parámetros introducidos.</div>"
+            f"<pre>{escape(output)}</pre>"
+        )
+
+    if not isinstance(data, dict):
+        return f"<pre>{escape(output)}</pre>"
+
+    cards = []
+    for group in ("verified_documents", "results", "items"):
+        rows = data.get(group)
+        if not isinstance(rows, list):
+            continue
+
+        for item in rows[:100]:
+            if not isinstance(item, dict):
+                continue
+
+            metadata = item.get("metadata")
+            if not isinstance(metadata, dict):
+                metadata = {}
+
+            verified = item.get("official_document_verified") is True
+            number = escape(str(
+                item.get("decision_number") or "Número no identificado"
+            ))
+            court = escape(str(item.get("court") or "No identificado"))
+            date = escape(str(
+                item.get("decision_date") or item.get("date")
+                or metadata.get("date") or "No disponible"
+            ))
+            chamber = escape(str(
+                item.get("chamber") or metadata.get("chamber")
+                or "No disponible"
+            ))
+            case = escape(str(
+                item.get("case_number") or metadata.get("case_number")
+                or "No disponible"
+            ))
+            state = (
+                "Documento oficialmente verificado"
+                if verified else
+                "Referencia registrada; verificación no acreditada aquí"
+                if group == "items" else
+                "Candidato pendiente de verificación"
+            )
+
+            card = (
+                f"<section><h3>{number}</h3>"
+                f"<p><strong>{state}</strong></p>"
+                f"<p>Tribunal: {court}<br>Fecha: {date}<br>"
+                f"Sala: {chamber}<br>Expediente: {case}</p>"
+                "<p>La verificación documental no certifica "
+                "automáticamente la ratio decidendi.</p>"
+            )
+
+            url = official_link(item.get("source_url"))
+            if url:
+                card += (
+                    f"<p><a href='{escape(url, quote=True)}' "
+                    "target='_blank' rel='noopener noreferrer'>"
+                    "Consultar fuente oficial</a></p>"
+                )
+
+            identifier = item.get("id")
+            if (
+                verified
+                and item.get("document_bytes_persisted") is True
+                and type(identifier) is int
+                and identifier > 0
+            ):
+                card += (
+                    f"<p><a href='/portal/research/document/{identifier}'>"
+                    "Descargar PDF verificado</a></p>"
+                )
+
+            cards.append(card + "</section>")
+
+    message = escape(str(data.get("message") or ""))
+    state = escape(str(data.get("status") or ""))
+    return (
+        f"<div class='notice'>{state}<br>{message}</div>"
+        "<div class='grid'>" + "".join(cards) + "</div>"
+        "<details><summary>Información técnica completa</summary>"
+        f"<pre>{escape(output)}</pre></details>"
+    )
+
+
+@router.get(
+    "/portal/research/document/{decision_id}",
+    include_in_schema=False,
+)
+async def download_verified_pdf(
+    request: Request, decision_id: int
+):
+    session = await active_session(request)
+    if not session:
+        raise HTTPException(401, "Sesión requerida.")
+
+    from registry import get_verified_document
+
+    result = await run_in_threadpool(
+        get_verified_document, decision_id
+    )
+    if result.get("official_document_verified") is not True:
+        raise HTTPException(422, "Documento no verificado.")
+
+    return Response(
+        content=result["document_bytes"],
+        media_type="application/pdf",
+        headers={
+            **HEADERS,
+            "Content-Disposition":
+                f'attachment; filename="sentencia-{decision_id}.pdf"',
+        },
     )

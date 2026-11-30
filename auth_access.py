@@ -304,6 +304,13 @@ async def require_active_user(
         ("POST", "/portal/admin/activate-m2m"),
     }:
         return {"sub": None, "role": "public"}
+    if request.method == "GET":
+        import re
+        if re.fullmatch(
+            r"/portal/research/document/[1-9][0-9]*",
+            request.url.path,
+        ):
+            return {"sub": None, "role": "public"}
     if request.url.path == "/health":
         return {"sub": None, "role": "public"}
     if not token:
