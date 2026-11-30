@@ -2,7 +2,7 @@
 from html import escape
 from pathlib import Path
 from fastapi import APIRouter
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 
 router = APIRouter(include_in_schema=False)
 BASE = Path(__file__).resolve().parent
@@ -60,3 +60,8 @@ def terms():
 @router.get("/support")
 def support():
     return render_page("SUPPORT.md")
+
+
+@router.get("/.well-known/openai-apps-challenge", response_class=PlainTextResponse)
+def openai_apps_challenge():
+    return PlainTextResponse("1XISU4OBI1iJkr8ZTcZQRdNcA8p9PMvHWJ0wgsyXnwo")

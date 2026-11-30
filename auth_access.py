@@ -286,6 +286,7 @@ async def require_active_user(
 ) -> dict:
     if token is None and (request.method, request.url.path) in {
         ("GET", "/"),
+        ("GET", "/.well-known/openai-apps-challenge"),
         ("GET", "/about"),
         ("GET", "/privacy"),
         ("GET", "/terms"),
