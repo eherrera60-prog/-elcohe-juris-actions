@@ -299,6 +299,8 @@ async def require_active_user(
         ("POST", "/auth/logout"),
         ("GET", "/portal/validation"),
         ("POST", "/portal/validation"),
+        ("GET", "/portal/research"),
+        ("POST", "/portal/research"),
         ("POST", "/portal/admin/activate-m2m"),
     }:
         return {"sub": None, "role": "public"}

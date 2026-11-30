@@ -274,6 +274,7 @@ async def portal(request: Request):
         "<h1>ELCOHE-JURIS RD 1.6.5</h1>"
         "<p>Acceso autorizado al portal.</p>"
         "<p>Sesión jurisprudencial activa.</p>"
+        "<p><a href='/portal/research'>Centro de investigación jurisprudencial</a></p>"
         "<p><a href='/portal/validation'>"
         "Validación funcional</a></p>"
         f"{admin_action}"
