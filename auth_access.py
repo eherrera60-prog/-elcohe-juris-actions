@@ -301,6 +301,7 @@ async def require_active_user(
         ("POST", "/portal/validation"),
         ("GET", "/portal/knowledge"),
         ("POST", "/portal/knowledge"),
+        ("POST", "/portal/knowledge/import"),
         ("GET", "/portal/research"),
         ("POST", "/portal/research"),
         ("POST", "/portal/admin/activate-m2m"),

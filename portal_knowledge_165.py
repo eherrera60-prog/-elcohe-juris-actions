@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from web_client_165 import router, active_session, HEADERS, redirect
 from auth_access import connect_db, decode_access_token
 import knowledge_registry_165 as knowledge
+import knowledge_import_165 as importer
 
 MAX_BODY = 2 * 1024 * 1024
 
@@ -168,6 +169,20 @@ async def knowledge_home(request: Request):
 
     if session["role"] == "admin":
         actor = await get_actor(session)
+
+        body += (
+            "<section><h2>Importar Knowledge Master</h2>"
+            "<p>Importación íntegra del archivo original y sus módulos. "
+            "Acceso restringido al administrador.</p>"
+            "<form method='post' action='/portal/knowledge/import' "
+            "enctype='multipart/form-data'>"
+            f"<input type='hidden' name='csrf' value='{escape(csrf)}'>"
+            "<label>Archivo original Markdown (.md)</label>"
+            "<input type='file' name='master' accept='.md' required>"
+            "<button>Importar Knowledge Master</button>"
+            "</form></section>"
+        )
+
         areas = await run_in_threadpool(list_areas)
         documents = await run_in_threadpool(list_documents,actor)
 
@@ -308,3 +323,44 @@ async def knowledge_action(request: Request):
         raise HTTPException(400,"Operación no admitida.")
 
     return redirect("/portal/knowledge")
+
+
+@router.post("/portal/knowledge/import",include_in_schema=False)
+async def import_knowledge_master(request: Request):
+    session = await get_session(request)
+
+    if not session:
+        raise HTTPException(401,"Sesión requerida.")
+
+    actor = await get_actor(session)
+    knowledge.require_manager(actor)
+
+    raw = bytearray()
+
+    async for part in request.stream():
+        if len(raw) + len(part) > importer.MAX_REQUEST:
+            raise HTTPException(413,"Archivo demasiado extenso.")
+        raw.extend(part)
+
+    data = importer.parse_upload(
+        request.headers.get("content-type",""),
+        bytes(raw),
+        session["csrf"]
+    )
+
+    result = await run_in_threadpool(
+        importer.import_master,data,actor
+    )
+
+    return render(
+        "<section><h2>Importación completada</h2>"
+        f"<p>Bytes originales: {result['bytes']}</p>"
+        f"<p>Módulos identificados: {result['modules']}</p>"
+        f"<p>Módulos incorporados: {result['imported']}</p>"
+        f"<p>Módulos existentes: {result['duplicates']}</p>"
+        f"<p>SHA-256: {escape(result['sha256'])}</p>"
+        "<p>Acceso restringido al administrador.</p>"
+        "<p>Documentos pendientes de verificación jurídica.</p>"
+        "<a href='/portal/knowledge'>Volver al conocimiento</a>"
+        "</section>"
+    )
