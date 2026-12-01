@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 import auth_access
+import legal_engine_165 as legal_engine
 from decision_number import OfficialDecisionNumber
 
 
@@ -788,6 +789,42 @@ def install_mcp(
             "ratio_decidendi_verified": False,
             "review_required": True,
         }
+
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        openWorldHint=False,
+        idempotentHint=False,
+    ))
+    def search_legal_knowledge(
+        q: str,
+        limit: int = 6,
+    ) -> dict:
+        """Recupera conocimiento interno autorizado y su procedencia.
+        No certifica vigencia normativa ni criterios jurisprudenciales."""
+        user = _authenticated_mcp_user.get()
+        return legal_engine.retrieve_knowledge(
+            q, user, limit
+        )
+
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        openWorldHint=False,
+        idempotentHint=False,
+    ))
+    def prepare_legal_context(
+        q: str,
+        mode: str = "PROFESIONAL",
+        limit: int = 6,
+    ) -> dict:
+        """Prepara contexto jurídico para los modos PROFESIONAL,
+        DOCENTE, INVESTIGACION y REVISION.
+        No genera una respuesta ni verifica automáticamente jurisprudencia."""
+        user = _authenticated_mcp_user.get()
+        return legal_engine.prepare_context(
+            q, mode, user, limit
+        )
 
     mcp_app = mcp.streamable_http_app(
         json_response=True,

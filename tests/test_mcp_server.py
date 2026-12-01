@@ -115,6 +115,8 @@ def test_mcp_initializes_over_streamable_http_and_discovers_tools(client):
         "get_verified_decisions",
         "get_verified_decision_document",
         "verify_official_document",
+        "search_legal_knowledge",
+        "prepare_legal_context",
     }
     assert set(tool_map["health_check"]["inputSchema"]["properties"]) == set()
     assert set(tool_map["search_tc_decisions"]["inputSchema"]["properties"]) == {
