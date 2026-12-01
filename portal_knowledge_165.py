@@ -183,6 +183,16 @@ async def knowledge_home(request: Request):
             "</form></section>"
         )
 
+        body += (
+            "<section><h2>Actualizar índice de conocimiento</h2>"
+            "<p>Reconstruye los fragmentos de búsqueda sin modificar "
+            "los documentos originales ni sus versiones.</p>"
+            "<form method='post'>"
+            + hidden(csrf,"reindex") +
+            "<button>Reconstruir índice de búsqueda</button>"
+            "</form></section>"
+        )
+
         areas = await run_in_threadpool(list_areas)
         documents = await run_in_threadpool(list_documents,actor)
 
@@ -266,7 +276,21 @@ async def knowledge_action(request: Request):
         )
         body = f"<h2>Resultados: {len(results)}</h2>"
 
+        if not results:
+            body += (
+                "<p>No se encontraron coincidencias textuales "
+                "en el conocimiento disponible.</p>"
+            )
+
         for item in results:
+            status = {
+                "PENDING_VERIFICATION":
+                    "Pendiente de verificación jurídica"
+            }.get(
+                item["verification_status"],
+                item["verification_status"]
+            )
+
             body += (
                 "<section>"
                 f"<h2>{escape(str(item['title']))}</h2>"
@@ -274,7 +298,7 @@ async def knowledge_action(request: Request):
                 f"<p>Versión: {item['version']} | "
                 f"Fragmento: {item['position']}</p>"
                 f"<p>Fuente: {escape(str(item['source']))}</p>"
-                f"<small>Estado: {escape(str(item['verification_status']))}</small>"
+                f"<small>Estado: {escape(str(status))}</small>"
                 f"<pre>{escape(str(item['content']))}</pre>"
                 f"<small>SHA-256: {escape(str(item['sha256']))}</small>"
                 "</section>"
@@ -306,6 +330,20 @@ async def knowledge_action(request: Request):
             data.get("visibility","ADMIN"),
             data.get("content","").encode("utf-8"),
             actor
+        )
+
+    elif operation == "reindex":
+        result = await run_in_threadpool(
+            knowledge.rebuild_knowledge_index, actor
+        )
+
+        return render(
+            "<section><h2>Reindexación completada</h2>"
+            f"<p>Versiones procesadas: {result['versions']}</p>"
+            f"<p>Fragmentos reconstruidos: {result['fragments']}</p>"
+            "<p>Contenido original y huellas SHA-256 conservados.</p>"
+            "<a href='/portal/knowledge'>Volver al conocimiento</a>"
+            "</section>"
         )
 
     elif operation == "status":
