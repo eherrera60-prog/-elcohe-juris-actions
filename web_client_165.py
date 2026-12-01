@@ -275,6 +275,7 @@ async def portal(request: Request):
         "<p>Acceso autorizado al portal.</p>"
         "<p>Sesión jurisprudencial activa.</p>"
         "<p><a href='/portal/research'>Centro de investigación jurisprudencial</a></p>"
+        "<p><a href='/portal/knowledge'>Gestión del conocimiento jurídico</a></p>"
         "<p><a href='/portal/validation'>"
         "Validación funcional</a></p>"
         f"{admin_action}"

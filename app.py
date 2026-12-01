@@ -1905,6 +1905,7 @@ app.openapi = _openapi_schema
 # Portal OAuth independiente de las operaciones jurisprudenciales.
 from web_client_165 import router as web_client_router
 from portal_validation_165 import router as portal_validation_router
+import portal_knowledge_165
 app.include_router(web_client_router)
 
 from public_pages_165 import router as public_pages_router
