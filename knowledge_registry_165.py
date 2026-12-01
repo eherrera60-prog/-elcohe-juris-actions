@@ -443,7 +443,10 @@ def search_knowledge(query, actor, limit=10):
                 """,
                 (
                     query, query,
-                    actor["role"] == "admin",
+                    (
+                        actor["role"] == "admin"
+                        or actor.get("knowledge_read_restricted") is True
+                    ),
                     limit
                 )
             )

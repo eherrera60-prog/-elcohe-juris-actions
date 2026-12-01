@@ -232,6 +232,16 @@ def bootstrap_admin_subjects() -> frozenset[str]:
     )
 
 
+def knowledge_reader_subjects() -> frozenset[str]:
+    return frozenset(
+        subject.strip()
+        for subject in os.getenv(
+            "ELCOHE_KNOWLEDGE_READER_SUBJECTS", ""
+        ).split(",")
+        if subject.strip()
+    )
+
+
 @lru_cache(maxsize=4)
 def _jwks_client(url: str) -> PyJWKClient:
     return PyJWKClient(url, cache_keys=True)
@@ -349,6 +359,10 @@ async def require_active_user(
     return {
         "sub": subject,
         "role": "admin" if is_bootstrap_admin else "user",
+        "knowledge_read_restricted": (
+            is_bootstrap_admin
+            or subject in knowledge_reader_subjects()
+        ),
     }
 
 
