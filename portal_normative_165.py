@@ -1,0 +1,277 @@
+
+"""Portal autenticado de administración normativa."""
+
+import json
+import secrets
+
+from email import policy
+from email.parser import BytesParser
+from html import escape
+
+from fastapi import Request, HTTPException
+from starlette.concurrency import run_in_threadpool
+
+from web_client_165 import router, redirect
+from portal_knowledge_165 import (
+    get_session,
+    get_actor,
+    render,
+    hidden,
+    read_form,
+)
+from knowledge_registry_165 import require_manager
+
+import normative_registry_165 as registry
+from normative_engine_165 import MAX_BYTES
+
+MAX_JSON = 8 * 1024 * 1024
+MAX_REQUEST = MAX_BYTES + MAX_JSON + 65536
+
+
+def parse_package(content_type, raw, csrf):
+    if len(raw) > MAX_REQUEST:
+        raise HTTPException(413, "Solicitud demasiado extensa.")
+
+    if (
+        not content_type.lower().startswith(
+            "multipart/form-data;"
+        )
+        or "\r" in content_type
+        or "\n" in content_type
+        or len(content_type) > 500
+    ):
+        raise HTTPException(415, "Formato no admitido.")
+
+    try:
+        message = BytesParser(
+            policy=policy.default
+        ).parsebytes(
+            b"Content-Type: "
+            + content_type.encode("ascii")
+            + b"\r\nMIME-Version: 1.0\r\n\r\n"
+            + raw
+        )
+    except (ValueError, UnicodeError):
+        raise HTTPException(400, "Formulario inválido.")
+
+    if not message.is_multipart() or message.defects:
+        raise HTTPException(400, "Formulario inválido.")
+
+    allowed = {
+        "csrf", "pdf", "evidence", "kind",
+        "number", "title", "source_url", "visibility"
+    }
+
+    fields = {}
+
+    for part in message.iter_parts():
+        name = part.get_param(
+            "name", header="content-disposition"
+        )
+
+        if (
+            name not in allowed
+            or name in fields
+            or part.is_multipart()
+            or part.defects
+            or part.get_content_disposition() != "form-data"
+        ):
+            raise HTTPException(400, "Campo inválido.")
+
+        fields[name] = part.get_payload(decode=True)
+
+    if set(fields) != allowed:
+        raise HTTPException(422, "Campos incompletos.")
+
+    if not secrets.compare_digest(
+        fields["csrf"], csrf.encode()
+    ):
+        raise HTTPException(403, "Solicitud no autorizada.")
+
+    if (
+        len(fields["pdf"]) > MAX_BYTES
+        or len(fields["evidence"]) > MAX_JSON
+    ):
+        raise HTTPException(413, "Archivo demasiado extenso.")
+
+    try:
+        evidence = json.loads(fields["evidence"])
+
+        metadata = {
+            key: fields[key].decode("utf-8")
+            for key in (
+                "kind", "number", "title",
+                "source_url", "visibility"
+            )
+        }
+
+    except (ValueError, UnicodeError, RecursionError):
+        raise HTTPException(422, "Paquete documental inválido.")
+
+    if (
+        not isinstance(evidence, dict)
+        or not isinstance(evidence.get("pages"), list)
+        or any(
+            not isinstance(page, dict)
+            for page in evidence["pages"]
+        )
+    ):
+        raise HTTPException(422, "Evidencia inválida.")
+
+    return fields["pdf"], evidence, metadata
+
+
+@router.get("/portal/normative", include_in_schema=False)
+async def normative_home(request: Request):
+    session = await get_session(request)
+
+    if not session:
+        return redirect("/portal")
+
+    csrf = escape(session["csrf"])
+
+    body = (
+        "<h2>Motor normativo dominicano</h2>"
+        "<p class='notice'>La recuperación documental no acredita "
+        "automáticamente la autenticidad, fidelidad literal "
+        "ni vigencia de una disposición.</p>"
+        "<section><h2>Consultar disposición normativa</h2>"
+        "<form method='post'>"
+        + hidden(session["csrf"], "search") +
+        "<label>Referencia legislativa</label>"
+        "<input name='query' required maxlength='500' "
+        "placeholder='Artículo 14 de la Ley 2-23'>"
+        "<button>Consultar artículo</button></form></section>"
+    )
+
+    if session["role"] == "admin":
+        body += (
+            "<section><h2>Incorporar documento normativo</h2>"
+            "<form method='post' "
+            "action='/portal/normative/import' "
+            "enctype='multipart/form-data'>"
+            f"<input type='hidden' name='csrf' value='{csrf}'>"
+            "<label>Tipo de instrumento</label>"
+            "<select name='kind'>"
+            "<option value='ley'>Ley</option>"
+            "<option value='decreto'>Decreto</option>"
+            "<option value='resolucion'>Resolución</option>"
+            "</select>"
+            "<label>Número</label>"
+            "<input name='number' required maxlength='50'>"
+            "<label>Título</label>"
+            "<input name='title' required maxlength='300'>"
+            "<label>Fuente declarada</label>"
+            "<input name='source_url' maxlength='2000'>"
+            "<label>Acceso</label>"
+            "<select name='visibility'>"
+            "<option value='ADMIN'>Restringido</option>"
+            "<option value='GENERAL'>Usuarios autorizados</option>"
+            "</select>"
+            "<label>PDF original</label>"
+            "<input type='file' name='pdf' "
+            "accept='.pdf' required>"
+            "<label>Evidencia documental JSON</label>"
+            "<input type='file' name='evidence' "
+            "accept='.json' required>"
+            "<button>Incorporar documento</button>"
+            "</form></section>"
+        )
+
+    return render(body)
+
+
+@router.post("/portal/normative", include_in_schema=False)
+async def normative_search(request: Request):
+    session = await get_session(request)
+
+    if not session:
+        raise HTTPException(401, "Sesión requerida.")
+
+    data = await read_form(request, session)
+    actor = await get_actor(session)
+
+    query = data.get("query", "").strip()
+
+    if data.get("operation") != "search":
+        raise HTTPException(400, "Operación no admitida.")
+
+    if not 2 <= len(query) <= 500:
+        raise HTTPException(422, "Consulta inválida.")
+
+    result = await run_in_threadpool(
+        registry.retrieve_normative_evidence,
+        query, actor
+    )
+
+    body = (
+        "<h2>Resultado normativo</h2>"
+        f"<p>Estado: {escape(result['status'])}</p>"
+    )
+
+    for item in result["items"]:
+        body += (
+            "<section>"
+            f"<h2>{escape(item['title'])}</h2>"
+            f"<p>Artículo: {escape(item['article'])}</p>"
+            f"<p>Páginas: {item['start_page']}–"
+            f"{item['end_page']}</p>"
+            f"<p>Versión: {item['version']}</p>"
+            f"<p>Fuente declarada: "
+            f"{escape(item['source_url'])}</p>"
+            "<p>Texto candidato pendiente de cotejo jurídico.</p>"
+            f"<pre>{escape(item['text'])}</pre>"
+            f"<small>SHA-256: "
+            f"{escape(item['document_sha256'])}</small>"
+            "</section>"
+        )
+
+    return render(
+        body + "<a href='/portal/normative'>Nueva consulta</a>"
+    )
+
+
+@router.post("/portal/normative/import", include_in_schema=False)
+async def normative_import(request: Request):
+    session = await get_session(request)
+
+    if not session:
+        raise HTTPException(401, "Sesión requerida.")
+
+    actor = await get_actor(session)
+    require_manager(actor)
+
+    raw = bytearray()
+
+    async for part in request.stream():
+        if len(raw) + len(part) > MAX_REQUEST:
+            raise HTTPException(413, "Solicitud demasiado extensa.")
+        raw.extend(part)
+
+    pdf, evidence, metadata = await run_in_threadpool(
+        parse_package,
+        request.headers.get("content-type", ""),
+        bytes(raw),
+        session["csrf"]
+    )
+
+    result = await run_in_threadpool(
+        registry.store_normative_document,
+        pdf, evidence,
+        metadata["kind"],
+        metadata["number"],
+        metadata["title"],
+        metadata["source_url"],
+        metadata["visibility"],
+        actor
+    )
+
+    return render(
+        "<section><h2>Resultado de incorporación</h2>"
+        f"<p>Estado: {escape(result['status'])}</p>"
+        f"<p>Versión: {result['version']}</p>"
+        f"<p>SHA-256: {escape(result['sha256'])}</p>"
+        "<p>Documento pendiente de verificación jurídica.</p>"
+        "<a href='/portal/normative'>Volver al motor normativo</a>"
+        "</section>"
+    )

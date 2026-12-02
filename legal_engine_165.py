@@ -2,6 +2,7 @@
 
 from fastapi import HTTPException
 import knowledge_registry_165 as knowledge
+import normative_registry_165 as normative
 
 
 MODES = {
@@ -114,6 +115,24 @@ def retrieve_knowledge(query, actor, limit=6):
     }
 
 
+def safe_normative_evidence(query, actor):
+    try:
+        return normative.retrieve_normative_evidence(
+            query, actor
+        )
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        return {
+            "status": "NORMATIVE_STORAGE_UNAVAILABLE",
+            "items": [],
+            "official_source_verified": False,
+            "article_verified": False,
+            "vigency_verified": False,
+            "review_required": True,
+        }
+
+
 def prepare_context(query, mode, actor, limit=6):
     require_actor(actor)
     selected = normalize_mode(mode)
@@ -132,6 +151,9 @@ def prepare_context(query, mode, actor, limit=6):
             MODES[selected]["instructions"]
         ),
         "knowledge": evidence,
+        "normative_evidence": safe_normative_evidence(
+            query, actor
+        ),
         "jurisprudence_search_executed": False,
         "ratio_decidendi_verified": False,
         "generation_executed": False,

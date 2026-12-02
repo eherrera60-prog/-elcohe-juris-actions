@@ -257,6 +257,7 @@ async def knowledge_home(request: Request):
 
         body += "</section>"
 
+    body += "<section><a href='/portal/normative'>Consultar y gestionar normativa</a></section>"
     return render(body)
 
 

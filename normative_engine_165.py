@@ -1,0 +1,529 @@
+"""Núcleo conservador de recuperación normativa dominicana."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from io import BytesIO
+from urllib.parse import urlparse
+
+import httpx
+from pypdf import PdfReader
+
+OFFICIAL_HOSTS = frozenset({
+    "bibliotecadelcongreso.gob.do",
+    "www.bibliotecadelcongreso.gob.do",
+    "consultoria.gov.do",
+    "www.consultoria.gov.do",
+    "poderjudicial.gob.do",
+})
+
+MAX_BYTES = 25 * 1024 * 1024
+MAX_PAGES = 600
+
+ARTICLE_HEADER = re.compile(
+    r"(?im)^[ \t]*(?:art(?:[íi]culo)?\.?)"
+    r"[ \t]+(\d+(?:[-–][A-Za-z0-9]+)?)"
+    r"(?=[ \t.:–—-]|$)"
+)
+
+def allowed_source(url: str) -> bool:
+    try:
+        p = urlparse(url)
+        return (
+            p.scheme == "https"
+            and p.hostname in OFFICIAL_HOSTS
+            and p.username is None
+            and p.password is None
+            and p.port in (None, 443)
+            and not p.fragment
+        )
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def result(status, **data):
+    return {
+        "status": status,
+        "official_host_validated": False,
+        "document_recovered": False,
+        "instrument_identity_verified": False,
+        "article_verified": False,
+        "vigency_verified": False,
+        "vigency_status": "VIGENCY_UNDETERMINED",
+        "review_required": True,
+        **data,
+    }
+
+
+def extract_pages(data: bytes):
+    if not data.startswith(b"%PDF-"):
+        raise ValueError("INVALID_PDF")
+
+    if len(data) > MAX_BYTES:
+        raise ValueError("DOCUMENT_TOO_LARGE")
+
+    reader = PdfReader(BytesIO(data))
+
+    if reader.is_encrypted:
+        raise ValueError("ENCRYPTED_PDF")
+
+    if len(reader.pages) > MAX_PAGES:
+        raise ValueError("PAGE_LIMIT_EXCEEDED")
+
+    return [
+        {
+            "page": number,
+            "text": page.extract_text() or "",
+        }
+        for number, page in enumerate(reader.pages, 1)
+    ]
+
+
+def locate_article(pages, article):
+    target = str(article).strip().upper().replace("–", "-")
+
+    if not re.fullmatch(r"\d+(?:-[A-Z0-9]+)?", target):
+        return result("INVALID_ARTICLE_NUMBER")
+
+    combined = ""
+    offsets = []
+
+    for page in pages:
+        offsets.append((len(combined), page["page"]))
+        combined += page["text"] + "\n"
+
+    if not combined.strip():
+        return result("TEXT_EXTRACTION_UNAVAILABLE")
+
+    def page_at(position):
+        return next(
+            number for offset, number in reversed(offsets)
+            if offset <= position
+        )
+
+    headings = list(ARTICLE_HEADER.finditer(combined))
+    matches = []
+
+    for index, heading in enumerate(headings):
+        number = heading.group(1).upper().replace("–", "-")
+
+        if number != target:
+            continue
+
+        end = (
+            headings[index + 1].start()
+            if index + 1 < len(headings)
+            else len(combined)
+        )
+
+        passage = combined[heading.start():end].strip()
+
+        matches.append({
+            "article": target,
+            "start_page": page_at(heading.start()),
+            "end_page": page_at(max(heading.start(), end - 1)),
+            "text": passage[:12000],
+            "truncated": len(passage) > 12000,
+            "following_article_detected": index + 1 < len(headings),
+        })
+
+    status = (
+        "ARTICLE_NOT_LOCATED" if not matches
+        else "ARTICLE_AMBIGUOUS" if len(matches) > 1
+        else "ARTICLE_CANDIDATE"
+    )
+
+    return result(
+        status,
+        article=target,
+        count=len(matches),
+        candidates=matches,
+    )
+
+
+async def recover_document(url: str):
+    if not allowed_source(url):
+        return result("SOURCE_NOT_ALLOWED")
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=25,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+
+            async with client.stream("GET", url) as response:
+
+                if response.is_redirect:
+                    return result(
+                        "REDIRECT_REQUIRES_REVIEW",
+                        http_status=response.status_code,
+                        official_host_validated=True,
+                    )
+
+                if response.status_code != 200:
+                    return result(
+                        "SOURCE_ACCESS_FAILED",
+                        http_status=response.status_code,
+                        official_host_validated=True,
+                    )
+
+                data = bytearray()
+
+                async for chunk in response.aiter_bytes(
+                    chunk_size=65536
+                ):
+                    if len(data) + len(chunk) > MAX_BYTES:
+                        return result(
+                            "DOCUMENT_TOO_LARGE",
+                            official_host_validated=True,
+                        )
+                    data.extend(chunk)
+
+        if not data.startswith(b"%PDF-"):
+            return result(
+                "INVALID_PDF",
+                official_host_validated=True,
+            )
+
+        return result(
+            "DOCUMENT_RECOVERED",
+            official_host_validated=True,
+            document_recovered=True,
+            source_url=url,
+            sha256=hashlib.sha256(data).hexdigest(),
+            size=len(data),
+            content=bytes(data),
+        )
+
+    except httpx.HTTPError as exc:
+        return result(
+            "SOURCE_ACCESS_FAILED",
+            error_type=type(exc).__name__,
+            official_host_validated=True,
+        )
+
+
+# Identificación conservadora de instrumentos legislativos.
+
+INSTRUMENT_HEADER = re.compile(
+    r"(?im)^[ \t]*(ley|decreto|resoluci[oó]n)"
+    r"[ \t]+(?:n[uú]m(?:ero)?\.?|no\.?|n[°º])"
+    r"[ \t]*(\d+(?:[ \t]*[-–][ \t]*\d+)?)"
+    r"(?=[ \t.,:;–—-]|$)"
+)
+
+
+def normalize_instrument_number(value):
+    value = str(value).strip().replace("–", "-")
+    return re.sub(r"\s+", "", value)
+
+
+def identify_instrument(pages, kind, number):
+    import unicodedata
+
+    def fold(value):
+        return "".join(
+            c for c in unicodedata.normalize(
+                "NFKD", str(value).lower()
+            )
+            if not unicodedata.combining(c)
+        )
+
+    expected_kind = fold(kind).strip()
+    expected_number = normalize_instrument_number(number)
+
+    if expected_kind not in {
+        "ley", "decreto", "resolucion"
+    }:
+        return result("UNSUPPORTED_INSTRUMENT_TYPE")
+
+    if not re.fullmatch(
+        r"\d+(?:-\d+)?", expected_number
+    ):
+        return result("INVALID_INSTRUMENT_NUMBER")
+
+    matches = []
+
+    for page in pages:
+        for heading in INSTRUMENT_HEADER.finditer(
+            page["text"]
+        ):
+            if (
+                fold(heading.group(1)) == expected_kind
+                and normalize_instrument_number(
+                    heading.group(2)
+                ) == expected_number
+            ):
+                matches.append({
+                    "page": page["page"],
+                    "offset": heading.start(),
+                    "heading": heading.group(0).strip(),
+                })
+
+    status = (
+        "INSTRUMENT_NOT_LOCATED" if not matches
+        else "INSTRUMENT_AMBIGUOUS" if len(matches) > 1
+        else "INSTRUMENT_CANDIDATE"
+    )
+
+    return result(
+        status,
+        instrument_type=expected_kind,
+        instrument_number=expected_number,
+        count=len(matches),
+        candidates=matches,
+    )
+
+
+def locate_instrument_article(
+    pages, kind, number, article
+):
+    identity = identify_instrument(
+        pages, kind, number
+    )
+
+    if identity["status"] != "INSTRUMENT_CANDIDATE":
+        return identity
+
+    candidate = identity["candidates"][0]
+    scoped = []
+    started = False
+    boundary_detected = False
+
+    for page in pages:
+        text = page["text"]
+
+        if not started:
+            if page["page"] != candidate["page"]:
+                continue
+
+            text = text[candidate["offset"]:]
+            started = True
+
+            heading = INSTRUMENT_HEADER.match(text)
+
+            if not heading:
+                return result(
+                    "INSTRUMENT_BOUNDARY_UNDETERMINED"
+                )
+
+            text = text[heading.end():]
+
+        following = next(
+            (
+                match
+                for match in INSTRUMENT_HEADER.finditer(text)
+                if not text[match.end():]
+                .split("\n", 1)[0].strip()
+            ),
+            None
+        )
+
+        if following:
+            text = text[:following.start()]
+            boundary_detected = True
+
+        scoped.append({
+            "page": page["page"],
+            "text": text,
+        })
+
+        if boundary_detected:
+            break
+
+    evidence = locate_article(scoped, article)
+
+    evidence.update({
+        "instrument_type": identity["instrument_type"],
+        "instrument_number": identity["instrument_number"],
+        "instrument_candidate": candidate,
+        "following_instrument_detected": boundary_detected,
+        "instrument_identity_verified": False,
+        "article_verified": False,
+        "vigency_verified": False,
+        "review_required": True,
+    })
+
+    return evidence
+
+
+# Evidencia normativa integrada y revisión temporal.
+
+TEMPORAL_PATTERNS = {
+    "POSSIBLE_EXPRESS_REPEAL": re.compile(
+        r"\b(?:se\s+deroga[n]?|queda[n]?\s+derogad[oa]s?|esta\s+ley\s+deroga)\b",
+        re.I,
+    ),
+    "POSSIBLE_AMENDMENT": re.compile(
+        r"\b(?:se\s+modifica[n]?|queda[n]?\s+modificad[oa]s?)\b",
+        re.I,
+    ),
+    "POSSIBLE_ENTRY_INTO_FORCE": re.compile(
+        r"\b(?:entrada\s+en\s+vigencia|"
+        r"entra\s+en\s+vigencia|entrar[aá]\s+en\s+vigencia|"
+        r"entrar[aá]\s+en\s+vigor)\b",
+        re.I,
+    ),
+}
+
+
+def detect_temporal_indicators(pages, limit=20):
+    if not 1 <= limit <= 50:
+        raise ValueError("INVALID_LIMIT")
+
+    indicators = []
+
+    for page in pages:
+        text = page["text"]
+
+        for kind, pattern in TEMPORAL_PATTERNS.items():
+            for match in pattern.finditer(text):
+                indicators.append({
+                    "type": kind,
+                    "page": page["page"],
+                    "passage": text[
+                        max(0, match.start() - 100):
+                        min(len(text), match.end() + 300)
+                    ],
+                    "legal_effect_verified": False,
+                    "review_required": True,
+                })
+
+                if len(indicators) >= limit:
+                    return indicators
+
+    return indicators
+
+
+async def verify_normative_evidence(
+    url, kind, number, article
+):
+    document = await recover_document(url)
+
+    if not document["document_recovered"]:
+        return document
+
+    content = document.pop("content")
+
+    try:
+        pages = extract_pages(content)
+    except Exception as exc:
+        document.update({
+            "status": "DOCUMENT_EXTRACTION_FAILED",
+            "error_type": type(exc).__name__,
+        })
+        return document
+
+    evidence = locate_instrument_article(
+        pages, kind, number, article
+    )
+
+    indicators = detect_temporal_indicators(pages)
+
+    evidence.update({
+        "source_url": document["source_url"],
+        "sha256": document["sha256"],
+        "document_size": document["size"],
+        "page_count": len(pages),
+        "official_host_validated": True,
+        "document_recovered": True,
+        "temporal_indicators": indicators,
+        "temporal_indicator_scope": "ENTIRE_DOCUMENT",
+        "temporal_search_complete": False,
+        "vigency_status": (
+            "TEMPORAL_REVIEW_REQUIRED"
+            if indicators
+            else "VIGENCY_UNDETERMINED"
+        ),
+        "vigency_verified": False,
+        "instrument_identity_verified": False,
+        "article_verified": False,
+        "review_required": True,
+    })
+
+    return evidence
+
+
+def prepare_normative_pages(pages):
+    """Limpieza conservadora sin alterar el texto original."""
+    prepared = []
+
+    for page in pages:
+        lines = []
+
+        for line in page["text"].splitlines():
+            value = line.strip()
+
+            if re.fullmatch(
+                r"CONGRESO NACIONAL",
+                value, re.I
+            ):
+                continue
+
+            if re.match(
+                r"^ASUNTO\s*:",
+                value, re.I
+            ):
+                continue
+
+            if re.fullmatch(
+                r"P[ÁA]G\.?\s*[\d.?\"”*]*",
+                value, re.I
+            ):
+                continue
+
+            lines.append(line)
+
+        prepared.append({
+            **page,
+            "raw_text": page["text"],
+            "text": "\n".join(lines),
+            "review_required": True,
+        })
+
+    return prepared
+
+
+LEGISLATIVE_CLOSURE = re.compile(
+    r"(?im)^[ \t]*Dada\s+en\s+la\s+Sala\s+de\s+Sesiones"
+    r"\s+(?:del\s+Senado|de\s+la\s+C[aá]mara\s+de\s+Diputados)"
+    r"\s*,"
+)
+
+
+def separate_legislative_closure(pages):
+    """Separa articulado y formalidades sin destruir evidencia."""
+    body = []
+    closure = []
+    closed = False
+
+    for page in pages:
+        text = page["text"]
+
+        if closed:
+            closure.append(dict(page))
+            continue
+
+        match = LEGISLATIVE_CLOSURE.search(text)
+
+        if match:
+            body.append({
+                **page,
+                "text": text[:match.start()].rstrip(),
+            })
+            closure.append({
+                **page,
+                "text": text[match.start():],
+            })
+            closed = True
+        else:
+            body.append(dict(page))
+
+    return {
+        "body_pages": body,
+        "closure_pages": closure,
+        "closure_candidate_detected": closed,
+        "review_required": True,
+    }
