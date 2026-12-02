@@ -183,6 +183,13 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
             "proceso",
         )
     ))
+    generic_issue_terms = tokenize(
+        "tribunal constitucional suprema corte justicia "
+        "sentencia decision recurso proceso caso sala "
+        "judicial jurisdiccional"
+    )
+    specific_issue_tokens = issue_tokens - generic_issue_terms
+
     candidates = []
     for passage in evidence.get("foundations", []):
         origin = passage.get("reasoning_origin")
@@ -265,6 +272,15 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
 
         passage_tokens = tokenize(text)
         matched_issue = issue_tokens & passage_tokens
+        specific_matches = specific_issue_tokens & passage_tokens
+        if specific_issue_tokens and not specific_matches:
+            continue
+
+        specific_relevance = (
+            len(specific_matches) / len(specific_issue_tokens)
+            if specific_issue_tokens else 0.0
+        )
+
         minimum_issue_matches = min(2, len(issue_tokens))
         issue_relevance = len(matched_issue) / len(issue_tokens)
         if (
@@ -294,7 +310,10 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
                 "ADMISSIBILITY_REVIEW"
                 if admissibility_only else scope
             ),
+            "specific_issue_terms_matched": sorted(specific_matches),
+            "specific_issue_relevance": round(specific_relevance, 3),
             "_ranking": (
+                specific_relevance,
                 int(not admissibility_only or admissibility_requested),
                 int(has_decisional_link),
                 issue_relevance,
