@@ -1537,7 +1537,9 @@ def prepare_scj_search(q:str=Query(min_length=2), chamber:str|None=None, matter:
         raise HTTPException(422, "Año SCJ fuera del rango permitido.")
     if year_from is not None and year_to - year_from > 10:
         raise HTTPException(422, "El rango SCJ no puede superar 10 años por consulta.")
+    from scj_query_strategy_165 import build_scj_query_plan
     return {
+        "query_plan": build_scj_query_plan(query),
         "query": query,
         "official_portal": SCJ_PORTAL_URL,
         "filters": {

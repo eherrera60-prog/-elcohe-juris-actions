@@ -761,7 +761,7 @@ async def extract_decision_passages(req: FoundationExtractionRequest) -> dict:
     return _foundation_payload(req, doc, extracted)
 
 
-async def search_scj_candidates(
+async def _search_scj_single_query(
     q: str,
     chamber: str | None = None,
     matter: str | None = None,
@@ -1212,6 +1212,173 @@ async def search_scj_candidates(
             "atribuir criterios."
         ),
     }
+
+
+async def search_scj_candidates(
+    q: str,
+    chamber: str | None = None,
+    matter: str | None = None,
+    year_from: int | None = None,
+    year_to: int | None = None,
+    limit: int = 10,
+) -> dict:
+    """Búsqueda progresiva con presupuesto limitado."""
+    import asyncio
+    from scj_query_strategy_165 import build_scj_query_plan
+
+    original = await _search_scj_single_query(
+        q, chamber, matter, year_from, year_to, limit
+    )
+
+    plan = build_scj_query_plan(q)
+
+    if (
+        plan["strategy"] == "EXACT_IDENTIFIER"
+        or original.get("results")
+        or original.get("status") not in {
+            "NO_RESULTS_CONFIRMED",
+            "NO_RELEVANT_CANDIDATES",
+        }
+        or year_from is not None
+        or len(plan["queries"]) == 1
+    ):
+        return original
+
+    attempts = [{
+        "query": q,
+        "status": original.get("status"),
+        "candidate_count": len(original.get("results", [])),
+        "official_results_reported":
+            original.get("official_results_reported"),
+    }]
+
+    low_candidates = list(
+        original.get("low_relevance_candidates", [])
+    )
+
+    # Máximo dos consultas adicionales.
+    # Presupuesto temporal compartido: 35 segundos.
+    deadline = asyncio.get_running_loop().time() + 35
+
+    for variant in plan["queries"][1:3]:
+        remaining = deadline - asyncio.get_running_loop().time()
+
+        if remaining <= 0:
+            break
+
+        try:
+            result = await asyncio.wait_for(
+                _search_scj_single_query(
+                    variant, chamber, matter,
+                    year_from, year_to, limit
+                ),
+                timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            attempts.append({
+                "query": variant,
+                "status": "TIMEOUT",
+            })
+            break
+        except HTTPException as exc:
+            attempts.append({
+                "query": variant,
+                "status": "SEARCH_FAILED",
+                "http_status": exc.status_code,
+            })
+            break
+
+        attempts.append({
+            "query": variant,
+            "status": result.get("status"),
+            "candidate_count": len(result.get("results", [])),
+            "official_results_reported":
+                result.get("official_results_reported"),
+        })
+
+        low_candidates.extend(
+            result.get("low_relevance_candidates", [])
+        )
+
+        if result.get("results"):
+            candidates = []
+            seen = set()
+
+            for raw in result["results"]:
+                item = dict(raw)
+                url = item.get("source_url")
+
+                key = (
+                    ("URL", url) if url else
+                    (
+                        "IDENTITY",
+                        item.get("decision_number"),
+                        item.get("date"),
+                        item.get("tribunal"),
+                        item.get("case_number"),
+                    )
+                )
+
+                if key in seen:
+                    continue
+
+                seen.add(key)
+                item["matched_query"] = variant
+                item["legal_relevance_verified"] = False
+                item["relevance_review_required"] = True
+                candidates.append(item)
+
+            return {
+                **result,
+                "query": q,
+                "effective_query": variant,
+                "results": candidates[:limit],
+                "search_strategy": "PROGRESSIVE_LEGAL_EXPANSION",
+                "search_attempts": attempts,
+                "legal_relevance_verified": False,
+                "ratio_decidendi_verified": False,
+                "review_required": True,
+            }
+
+        if result.get("status") in {
+            "ACCESS_FAILED", "EXTRACTION_FAILED"
+        }:
+            break
+
+    unique_low = {}
+
+    for item in low_candidates:
+        key = (
+            item.get("source_url"),
+            item.get("decision_number"),
+            item.get("date"),
+            item.get("tribunal"),
+        )
+        unique_low.setdefault(key, item)
+
+    incomplete = any(
+        item.get("status") in {
+            "TIMEOUT", "SEARCH_FAILED",
+            "ACCESS_FAILED", "EXTRACTION_FAILED",
+        }
+        for item in attempts
+    )
+
+    return {
+        **original,
+        "status": (
+            "PARTIAL_SEARCH" if incomplete
+            else original.get("status")
+        ),
+        "search_strategy": "PROGRESSIVE_LEGAL_EXPANSION",
+        "search_attempts": attempts,
+        "low_relevance_candidates":
+            list(unique_low.values())[:limit],
+        "legal_relevance_verified": False,
+        "ratio_decidendi_verified": False,
+        "review_required": True,
+    }
+
 
 
 def install(app: FastAPI) -> None:
