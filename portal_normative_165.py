@@ -193,6 +193,31 @@ async def normative_search(request: Request):
 
     query = data.get("query", "").strip()
 
+    if data.get("operation") == "review":
+        require_manager(actor)
+
+        if data.get("confirmed") != "yes":
+            raise HTTPException(422, "Debe confirmar el cotejo documental.")
+
+        result = await run_in_threadpool(
+            registry.record_article_review,
+            query,
+            data.get("document_sha256", ""),
+            data.get("reviewed_text", ""),
+            data.get("justification", ""),
+            actor
+        )
+
+        return render(
+            "<h2>Revision normativa registrada</h2>"
+            f"<p>Estado: {escape(result['status'])}</p>"
+            f"<p>Revision: {result['review_id']}</p>"
+            "<p>Texto revisado por el administrador. "
+            "Autenticidad oficial y vigencia pendientes.</p>"
+            "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
+
     if data.get("operation") != "search":
         raise HTTPException(400, "Operación no admitida.")
 
@@ -219,11 +244,43 @@ async def normative_search(request: Request):
             f"<p>Versión: {item['version']}</p>"
             f"<p>Fuente declarada: "
             f"{escape(item['source_url'])}</p>"
-            "<p>Texto candidato pendiente de cotejo jurídico.</p>"
+            f"<p>{'Texto cotejado por el administrador; verificacion juridica independiente pendiente.' if item.get('article_text_reviewed') else 'Texto candidato pendiente de cotejo juridico.'}</p>"
             f"<pre>{escape(item['text'])}</pre>"
             f"<small>SHA-256: "
             f"{escape(item['document_sha256'])}</small>"
             "</section>"
+        )
+
+    if (
+        actor["role"] == "admin"
+        and len(result["items"]) == 1
+        and result["status"] in {
+            "ARTICLE_CANDIDATE", "ARTICLE_TEXT_REVIEWED"
+        }
+        and not result["items"][0].get("truncated")
+    ):
+        item = result["items"][0]
+
+        body += (
+            "<section><h2>Cotejo documental del articulo</h2>"
+            "<p>Confronte el texto con el PDF original antes "
+            "de registrar una revision.</p>"
+            "<form method='post'>"
+            + hidden(session["csrf"], "review") +
+            f"<input type='hidden' name='query' value='{escape(query)}'>"
+            f"<input type='hidden' name='document_sha256' "
+            f"value='{escape(item['document_sha256'])}'>"
+            "<label>Texto cotejado</label>"
+            f"<textarea name='reviewed_text' rows='24' "
+            f"maxlength='50000' required>{escape(item['text'])}</textarea>"
+            "<label>Justificacion de las correcciones</label>"
+            "<textarea name='justification' rows='5' "
+            "maxlength='4000' required></textarea>"
+            "<label><input type='checkbox' name='confirmed' "
+            "value='yes' required> He cotejado el texto con el PDF "
+            "de esta version documental.</label>"
+            "<button>Registrar revision documental</button>"
+            "</form></section>"
         )
 
     return render(

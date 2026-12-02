@@ -67,6 +67,28 @@ CREATE TABLE IF NOT EXISTS elcohe_normative_audit (
 """
 
 
+
+SCHEMA += '''
+CREATE TABLE IF NOT EXISTS elcohe_normative_article_reviews (
+    id BIGSERIAL PRIMARY KEY,
+    version_id BIGINT NOT NULL
+        REFERENCES elcohe_normative_versions(id),
+    article TEXT NOT NULL,
+    start_page INTEGER NOT NULL CHECK (start_page > 0),
+    end_page INTEGER NOT NULL CHECK (end_page >= start_page),
+    candidate_text TEXT NOT NULL,
+    reviewed_text TEXT NOT NULL,
+    reviewed_sha256 TEXT NOT NULL,
+    justification TEXT NOT NULL,
+    reviewer TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS elcohe_normative_reviews_lookup
+ON elcohe_normative_article_reviews
+(version_id, article, id DESC);
+'''
+
+
 def init_schema(conn):
     with conn.cursor() as cur:
         for statement in SCHEMA.split(";"):
@@ -399,6 +421,12 @@ def retrieve_normative_evidence(query, actor):
 
     response["status"] = result["status"]
 
+    if result["status"] not in {
+        "ARTICLE_CANDIDATE", "ARTICLE_AMBIGUOUS"
+    }:
+        return response
+
+
     response["items"] = [
         {
             **candidate,
@@ -417,4 +445,174 @@ def retrieve_normative_evidence(query, actor):
         for candidate in result.get("candidates", [])
     ]
 
+
+    if (
+        response["status"] == "ARTICLE_CANDIDATE"
+        and len(response["items"]) == 1
+    ):
+        with connect_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT id,reviewed_text,
+                           reviewed_sha256,created_at
+                    FROM elcohe_normative_article_reviews
+                    WHERE version_id=%s AND article=%s
+                    ORDER BY id DESC LIMIT 1
+                """, (version_id, reference["article"]))
+
+                review = cur.fetchone()
+
+        response["items"][0] = apply_article_review(
+            response["items"][0], review
+        )
+
+        if response["items"][0].get("article_text_reviewed"):
+            response["status"] = "ARTICLE_TEXT_REVIEWED"
+
     return response
+
+
+def validate_review(text, justification):
+    if not isinstance(text, str) or not isinstance(justification, str):
+        raise HTTPException(422, "Revision invalida.")
+
+    text = text.strip()
+    justification = justification.strip()
+
+    if not 10 <= len(text) <= 50000:
+        raise HTTPException(422, "Texto cotejado invalido.")
+
+    if not 10 <= len(justification) <= 4000:
+        raise HTTPException(422, "Justificacion insuficiente.")
+
+    return text, justification
+
+
+def apply_article_review(item, review):
+    if review is None:
+        return item
+
+    review_id, text, sha, created_at = review
+
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != sha:
+        return {**item, "review_integrity_error": True}
+
+    return {
+        **item,
+        "candidate_text": item["text"],
+        "text": text,
+        "text_status": "ADMINISTRATOR_TEXT_REVIEWED",
+        "article_text_reviewed": True,
+        "article_verified": False,
+        "review_id": review_id,
+        "reviewed_sha256": sha,
+        "reviewed_at": created_at.isoformat(),
+        "official_source_verified": False,
+        "vigency_verified": False,
+        "review_required": True,
+    }
+
+
+def record_article_review(
+    query, expected_sha, text, justification, actor
+):
+    require_manager(actor)
+
+    text, justification = validate_review(
+        text, justification
+    )
+
+    evidence = retrieve_normative_evidence(query, actor)
+
+    if len(evidence["items"]) != 1:
+        raise HTTPException(409, "Articulo no identificado univocamente.")
+
+    item = evidence["items"][0]
+
+    if item["document_sha256"] != expected_sha:
+        raise HTTPException(409, "La version documental ha cambiado.")
+
+    candidate = item.get("candidate_text", item["text"])
+
+    if item.get("truncated"):
+        raise HTTPException(409, "Texto candidato incompleto.")
+
+    from normative_engine_165 import ARTICLE_HEADER
+
+    heading = ARTICLE_HEADER.match(text)
+
+    if (
+        not heading
+        or heading.group(1).upper().replace("–", "-")
+            != item["article"]
+    ):
+        raise HTTPException(422, "Numero de articulo incompatible.")
+
+    if len(list(ARTICLE_HEADER.finditer(text))) != 1:
+        raise HTTPException(422, "El texto contiene varios articulos.")
+
+    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT d.id
+                FROM elcohe_normative_documents d
+                WHERE d.instrument_type=%s
+                  AND d.instrument_number=%s
+                  AND d.active=TRUE
+                FOR UPDATE
+            """, (
+                item["instrument_type"],
+                item["instrument_number"]
+            ))
+
+            document = cur.fetchone()
+
+            if not document:
+                raise HTTPException(409, "Documento no disponible.")
+
+            cur.execute("""
+                SELECT id,sha256
+                FROM elcohe_normative_versions
+                WHERE document_id=%s
+                ORDER BY version DESC LIMIT 1
+            """, (document[0],))
+
+            version = cur.fetchone()
+
+            if not version or version[1] != expected_sha:
+                raise HTTPException(409, "Version documental modificada.")
+
+            cur.execute("""
+                INSERT INTO elcohe_normative_article_reviews
+                    (version_id,article,start_page,end_page,
+                     candidate_text,reviewed_text,reviewed_sha256,
+                     justification,reviewer)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                RETURNING id
+            """, (
+                version[0], item["article"],
+                item["start_page"], item["end_page"],
+                candidate, text, sha,
+                justification, actor["sub"]
+            ))
+
+            review_id = cur.fetchone()[0]
+
+            cur.execute("""
+                INSERT INTO elcohe_normative_audit
+                    (actor,action,version_id)
+                VALUES (%s,'ARTICLE_TEXT_REVIEWED',%s)
+            """, (actor["sub"], version[0]))
+
+    return {
+        "status": "ARTICLE_REVIEW_STORED",
+        "review_id": review_id,
+        "reviewed_sha256": sha,
+        "article_verified": False,
+        "official_source_verified": False,
+        "vigency_verified": False,
+    }

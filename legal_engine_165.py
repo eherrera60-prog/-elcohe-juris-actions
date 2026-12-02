@@ -57,7 +57,9 @@ COMMON_RULES = [
     "No presentar conocimiento interno pendiente como fuente oficial verificada.",
     "Utilizar herramientas oficiales para verificar jurisprudencia.",
     "Distinguir hechos, argumentos, inferencias y conclusiones.",
-    "Informar las limitaciones de evidencia y verificación."
+    "Informar las limitaciones de evidencia y verificación.",
+    "Distinguir el texto revisado por el administrador de la "
+    "verificacion independiente de fidelidad, autenticidad y vigencia."
 ]
 
 
