@@ -734,6 +734,20 @@ def _foundation_payload(req, doc: dict, extracted: dict | None) -> dict:
         "extraction_diagnostics": {
             "numbered_foundations_detected": len(units),
             "deciding_court_foundations": len(indexed_candidates),
+            "deciding_court_section_units": len(indexed_candidates),
+            "origin_counts": {
+                category: sum(
+                    classify_contextual_origin(unit)["reasoning_origin"]
+                    == category
+                    for _, unit in indexed_candidates
+                )
+                for category in sorted({
+                    classify_contextual_origin(unit)["reasoning_origin"]
+                    for _, unit in indexed_candidates
+                })
+            },
+            "judicial_authorship_verified": False,
+
             "passages_returned": len(passages),
             "dispositive_page": (
                 dispositive_payload["page"] if dispositive_payload else None

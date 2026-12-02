@@ -151,6 +151,10 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
         "CITED_PRECEDENT_OR_MIXED_REVIEW",
         "NON_DECIDING_SECTION",
         "STATUTORY_QUOTATION",
+        "FACTUAL_BACKGROUND",
+        "PROCEDURAL_BACKGROUND",
+        "OPERATIVE_PART",
+
     }
     excluded_attributions = (
         "LOWER_COURT",
@@ -195,6 +199,8 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
             or origin in excluded_origins
             or attribution.startswith(excluded_attributions)
             or "explicit_precedent_reference" in indicators
+            or "mixed_source_review_required" in indicators
+
             or len(text) < 100
             or not text.strip()
             or re.match(

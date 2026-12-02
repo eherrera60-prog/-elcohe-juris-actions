@@ -88,4 +88,106 @@ def classify_contextual_origin(unit):
     base["origin_verified"] = False
     base["origin_review_required"] = True
 
-    return base
+    return refine_reasoning_origin(unit, base)
+
+
+def refine_reasoning_origin(unit, base):
+    """Clasificacion contextual preliminar; nunca certifica autoria."""
+    import re
+    import unicodedata
+
+    text = " ".join((unit.get("text") or "").split())
+    text = "".join(
+        c for c in unicodedata.normalize("NFKD", text.casefold())
+        if not unicodedata.combining(c)
+    )
+    text = re.sub(
+        r"^\s*\d+(?:\.\d+)*[.)]?\s*", "", text
+    )
+
+    attribution = unit.get("attribution") or ""
+    result = dict(base)
+    indicators = list(
+        result.get("origin_classification_indicators", [])
+    )
+
+    rules = (
+        (
+            r"^(?:la parte |el |la )?"
+            r"(?:recurrente|recurrido|recurrida|demandante|demandado)"
+            r"\s+(?:alega|sostiene|aduce|argumenta|afirma|expone)\b",
+            "PARTY_ARGUMENT",
+            "explicit_party_argument",
+        ),
+        (
+            r"^(?:la corte a-qua|la corte de apelacion|"
+            r"el tribunal a-quo|la alzada)"
+            r"\s+(?:considero|establecio|razono|expreso|"
+            r"indico|sostuvo|determino)\b",
+            "LOWER_COURT_QUOTATION",
+            "explicit_lower_court_attribution",
+        ),
+        (
+            r"^(?:antecedentes|sintesis del conflicto|"
+            r"relacion de hechos|hechos probados)\b",
+            "FACTUAL_BACKGROUND",
+            "explicit_background_heading",
+        ),
+        (
+            r"^(?:falla|decide|resuelve)\s*:",
+            "OPERATIVE_PART",
+            "explicit_dispositive_marker",
+        ),
+    )
+
+    if result.get("reasoning_origin") == "UNDETERMINED":
+        for pattern, category, indicator in rules:
+            if re.search(pattern, text):
+                result["reasoning_origin"] = category
+                indicators.append(indicator)
+                break
+
+    positive_attribution = (
+        attribution == "POSSIBLE_JUDICIAL_REASONING_REVIEW"
+    )
+
+    judicial_marker = bool(re.search(
+        r"^(?:(?:esta|la presente)\s+"
+        r"(?:sala|suprema corte de justicia|"
+        r"tribunal constitucional|corte de casacion)"
+        r"\s+(?:considera|estima|entiende|"
+        r"advierte|comprueba|determina)|"
+        r"considerando,?\s+que\s+esta\s+sala)\b",
+        text,
+    ))
+
+    mixed_source = bool(re.search(
+        r"\b(?:segun sostiene|segun alega|"
+        r"la recurrente sostiene|el recurrente sostiene|"
+        r"la corte a-qua expreso|"
+        r"la alzada considero)\b",
+        text,
+    ))
+
+    if (
+        result.get("reasoning_origin") == "UNDETERMINED"
+        and positive_attribution
+        and judicial_marker
+        and not mixed_source
+        and "explicit_precedent_reference" not in indicators
+    ):
+        result["reasoning_origin"] = (
+            "POSSIBLE_DECIDING_COURT_REASONING"
+        )
+        indicators.append("explicit_judicial_voice")
+
+    if mixed_source:
+        indicators.append("mixed_source_review_required")
+
+    result["origin_classification_indicators"] = list(
+        dict.fromkeys(indicators)
+    )
+    result["origin_verified"] = False
+    result["origin_review_required"] = True
+
+    return result
