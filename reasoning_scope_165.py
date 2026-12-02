@@ -23,7 +23,10 @@ def reasoning_scope(text):
         r"\b(?:admisibilidad|inadmisibilidad|"
         r"especial trascendencia|relevancia constitucional|"
         r"recurso resulta admisible|"
-        r"requisitos de los literales)\b",
+        r"requisitos de los literales|"
+        r"plazo para interponer el recurso|"
+        r"plazo de interposicion del recurso|"
+        r"requisitos del articulo 53[.]3)\b",
         value,
     ):
         return "ADMISSIBILITY_REVIEW"
@@ -51,7 +54,8 @@ def historical_origin(text):
     )
 
     if re.search(
-        r"^(?:la parte recurrente|los recurrentes|"
+        r"^(?:en su unico medio de casacion\s+)?"
+        r"(?:la parte recurrente|los recurrentes|"
         r"el recurrente|la recurrente)"
         r".{0,100}\b(?:plantea|plantean|sostiene|"
         r"sostienen|alega|alegan|aduce|aducen)\b",

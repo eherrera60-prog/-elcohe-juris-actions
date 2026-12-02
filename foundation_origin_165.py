@@ -157,6 +157,15 @@ def refine_reasoning_origin(unit, base):
                 indicators.append(indicator)
                 break
 
+    official_precedent_reference = bool(re.search(
+        r"\b(?:tc/\d{4}/\d{2}|"
+        r"scj-[a-z]{2,4}-\d{2}-\d+)\b",
+        text,
+    ))
+
+    if official_precedent_reference:
+        indicators.append("official_precedent_number_reference")
+
     positive_attribution = (
         attribution == "POSSIBLE_JUDICIAL_REASONING_REVIEW"
     )
@@ -190,6 +199,27 @@ def refine_reasoning_origin(unit, base):
             "POSSIBLE_DECIDING_COURT_REASONING"
         )
         indicators.append("explicit_judicial_voice")
+
+    if (
+        result.get("reasoning_origin") == "UNDETERMINED"
+        and positive_attribution
+        and not mixed_source
+        and not official_precedent_reference
+        and "explicit_precedent_reference" not in indicators
+        and re.match(
+            r"^considerando,?\s+que,?\s+"
+            r"(?:segun lo verificado en el analisis "
+            r"de la sentencia recurrida,?\s+)?"
+            r"esta suprema corte de justicia"
+            r"(?:,?\s+como corte de casacion,?)?"
+            r"\s+(?:entiende|considera|estima|comprueba)\b",
+            text,
+        )
+    ):
+        result["reasoning_origin"] = (
+            "POSSIBLE_DECIDING_COURT_REASONING"
+        )
+        indicators.append("historical_explicit_judicial_voice")
 
     if mixed_source:
         indicators.append("mixed_source_review_required")
