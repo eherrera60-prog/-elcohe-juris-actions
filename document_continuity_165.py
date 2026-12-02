@@ -1,18 +1,22 @@
 
 def identify_page_continuities(units):
-    """
-    Detecta continuidad textual entre páginas.
+    """Detecta continuidades candidatas sin certificar autoria."""
+    import re
 
-    No altera los fundamentos originales ni determina
-    autoría judicial o ratio decidendi.
-    """
     results = []
 
     for index in range(len(units) - 1):
         left = units[index]
         right = units[index + 1]
 
-        if left.get("page") == right.get("page"):
+        left_page = left.get("end_page", left.get("page"))
+        right_page = right.get("page")
+
+        if not isinstance(left_page, int):
+            continue
+        if not isinstance(right_page, int):
+            continue
+        if right_page != left_page + 1:
             continue
 
         left_text = (left.get("text") or "").strip()
@@ -21,23 +25,29 @@ def identify_page_continuities(units):
         if not left_text or not right_text:
             continue
 
-        # La continuidad debe estar apoyada en un indicio
-        # sintáctico concreto. No se fusionan unidades.
-        unfinished = (
-            left_text.rstrip().lower().endswith(
-                (" de la", " de los", " de las", " del",
-                 " para la", " para el", " y la", " y el")
-            )
-        )
+        if re.match(
+            r"^(?:\d+[.]|considerando\b|resultando\b|"
+            r"por tales motivos\b|primero\s*:|"
+            r"segundo\s*:|tercero\s*:|"
+            r"la parte recurrente\b|la parte recurrida\b|"
+            r"el recurrente\b|el recurrido\b|"
+            r"la corte a[- ]?qua\b)",
+            right_text,
+            re.I,
+        ):
+            continue
 
-        if not unfinished:
+        if not left_text.lower().endswith(
+            (" de la", " de los", " de las", " del",
+             " para la", " para el", " y la", " y el")
+        ):
             continue
 
         results.append({
             "unit_before": index + 1,
             "unit_after": index + 2,
             "start_page": left.get("page"),
-            "end_page": right.get("page"),
+            "end_page": right.get("end_page", right_page),
             "continuity_candidate": True,
             "text_before": left_text,
             "text_after": right_text,
@@ -47,6 +57,7 @@ def identify_page_continuities(units):
         })
 
     return results
+
 
 
 def merge_verified_page_continuities(units):

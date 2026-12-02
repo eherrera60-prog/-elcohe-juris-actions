@@ -435,6 +435,19 @@ NUMBERED_START = re.compile(r"(?m)^\s*\d{1,3}[).]\s+")
 def strip_running_furniture(text: str) -> str:
     # Apply the same cleanup to analysis and promotion; preserve line breaks.
     text = clean_page_text(text)
+
+    # Eliminar exclusivamente el bloque completo del TC.
+    text = re.sub(
+        r"(?im)^[ \t]*Expediente[ \t]+n[úu]m\.[ \t]*"
+        r"TC[-/]\d{2}[-/]\d{4}[-/]\d{4},?[ \t]*"
+        r"relativo[ \t]+a[^\n]*\n"
+        r"(?:(?![ \t]*(?:\d+[.]|P[aá]gina\b))"
+        r"[^\n]{1,300}\n){0,6}"
+        r"[ \t]*P[aá]gina[ \t]+\d+[ \t]+de[ \t]+\d+"
+        r"[ \t]*(?=\n|$)",
+        "",
+        text,
+    )
     # Remove the identified TC multiline running header.
     text = re.sub('(?im)^[ \\t]*Expediente[ \\t]+n[úu]m\\.[ \\t]*TC[-/][^\\n]*\\n(?:[ \\t]*parte[ \\t]+recurrente[ \\t]+y[ \\t]+decisi[oó]n[ \\t]+impugnada[ \\t]*\\n)[ \\t]*P[aá]gina[ \\t]+\\d+[ \\t]+de[ \\t]+\\d+[ \\t]*(?=\\n|$)', "", text)
     kept = []
