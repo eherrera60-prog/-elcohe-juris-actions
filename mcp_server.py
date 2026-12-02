@@ -197,10 +197,21 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
                 "DECIDING_COURT_NARRATIVE_REVIEW",
             }
             or origin in excluded_origins
+            or (
+                origin != "POSSIBLE_DECIDING_COURT_REASONING"
+                and not (
+                    origin == "UNDETERMINED"
+                    and (
+                        "court_self_reference" in indicators
+                        or "tc_own_considerations_section" in indicators
+                    )
+                )
+            )
             or attribution.startswith(excluded_attributions)
             or "explicit_precedent_reference" in indicators
             or "mixed_source_review_required" in indicators
 
+            or passage.get("passage_truncated") is True
             or len(text) < 100
             or not text.strip()
             or re.match(
