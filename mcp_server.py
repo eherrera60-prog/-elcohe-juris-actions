@@ -246,6 +246,9 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
                 "admisibilidad trascendencia procedencia"
             )
         )
+        if admissibility_only and not admissibility_requested:
+            continue
+
         passage_tokens = tokenize(text)
         matched_issue = issue_tokens & passage_tokens
         minimum_issue_matches = min(2, len(issue_tokens))
