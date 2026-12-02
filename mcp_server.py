@@ -132,6 +132,7 @@ class MCPAuthMiddleware(BaseHTTPMiddleware):
 
 def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict]:
     from app import fold, tokenize
+    from reasoning_scope_165 import reasoning_scope
 
     issue_tokens = tokenize(legal_issue)
     dispositive = evidence.get("dispositive") or {}
@@ -246,6 +247,19 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
                 "admisibilidad trascendencia procedencia"
             )
         )
+        scope = reasoning_scope(text)
+
+        admissibility_only = (
+            admissibility_only or scope == "ADMISSIBILITY_REVIEW"
+        )
+
+        jurisdiction_requested = bool(
+            issue_tokens & tokenize("competencia jurisdiccion")
+        )
+
+        if scope == "JURISDICTION_REVIEW" and not jurisdiction_requested:
+            continue
+
         if admissibility_only and not admissibility_requested:
             continue
 
@@ -278,7 +292,7 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
             ),
             "reasoning_scope": (
                 "ADMISSIBILITY_REVIEW"
-                if admissibility_only else "SUBSTANTIVE_OR_UNDETERMINED"
+                if admissibility_only else scope
             ),
             "_ranking": (
                 int(not admissibility_only or admissibility_requested),
@@ -613,7 +627,11 @@ def install_mcp(
             passage = candidates[0]
             proposed = {
                 "formulation": (
-                    f"Valorar si el fundamento {passage.get('foundation_number')} "
+                    (
+                        f"Valorar si el fundamento {passage['foundation_number']} "
+                        if passage.get("foundation_number") is not None
+                        else "Valorar si el considerando no numerado "
+                    ) +
                     f"de {passage.get('tribunal')} expresa la regla decisoria: "
                     f"«{passage['passage']}»"
                 ),

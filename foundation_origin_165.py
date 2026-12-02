@@ -88,6 +88,16 @@ def classify_contextual_origin(unit):
     base["origin_verified"] = False
     base["origin_review_required"] = True
 
+    from reasoning_scope_165 import historical_origin
+
+    historical = historical_origin(unit.get("text", ""))
+
+    if historical and base["reasoning_origin"] == "UNDETERMINED":
+        base["reasoning_origin"] = historical
+        base["origin_classification_indicators"].append(
+            "historical_contextual_marker"
+        )
+
     return refine_reasoning_origin(unit, base)
 
 
