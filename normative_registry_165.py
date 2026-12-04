@@ -2172,6 +2172,18 @@ def parse_multiple_normative_references(query):
             "instrument_filters": filters
         }
 
+    if groups and re.search(
+        r"\b(?:c[oó]digo|constituci[oó]n)\b",
+        query,re.I
+    ):
+        return response("INSTRUMENT_UNSPECIFIED")
+
+    if groups and re.search(
+        r"\b\d+\s+(?:al|hasta(?:\s+el)?)\s+\d+\b",
+        query,re.I
+    ):
+        return response("AMBIGUOUS_INSTRUMENT_ASSOCIATION")
+
     if not groups:
         return response("NO_EXPLICIT_ARTICLES")
 
@@ -2662,6 +2674,7 @@ def ensure_normative_article_index(conn,actor):
                   SELECT 1
                   FROM elcohe_normative_index_state s
                   WHERE s.version_id=v.id
+                    AND s.parser_revision=2
               )
             ORDER BY v.id
             LIMIT 20
@@ -2677,7 +2690,7 @@ def ensure_normative_article_index(conn,actor):
 
             cur.execute("""
                 SELECT 1 FROM elcohe_normative_index_state
-                WHERE version_id=%s
+                WHERE version_id=%s AND parser_revision=2
             """,(version_id,))
 
             if cur.fetchone():
@@ -2704,6 +2717,11 @@ def ensure_normative_article_index(conn,actor):
                 pages,kind,number
             )
 
+            cur.execute(
+                "DELETE FROM elcohe_normative_article_index "
+                "WHERE version_id=%s",(version_id,)
+            )
+
             for item in articles:
                 cur.execute("""
                     INSERT INTO elcohe_normative_article_index
@@ -2722,8 +2740,10 @@ def ensure_normative_article_index(conn,actor):
 
             cur.execute("""
                 INSERT INTO elcohe_normative_index_state
-                (version_id) VALUES (%s)
-                ON CONFLICT DO NOTHING
+                (version_id,parser_revision) VALUES (%s,2)
+                ON CONFLICT(version_id)
+                DO UPDATE SET
+                    parser_revision=2,indexed_at=NOW()
             """,(version_id,))
 
 
@@ -2794,6 +2814,15 @@ def search_normative_articles(query,actor,limit=24):
                                    'spanish',a.candidate_text
                                ),q.broad_query
                            )
+                       + 3 * ts_rank(
+                           to_tsvector(
+                               'spanish',
+                               split_part(
+                                   a.candidate_text,
+                                   chr(10),1
+                               )
+                           ),q.broad_query
+                       )
                        ) AS relevance
                 FROM elcohe_normative_article_index a
                 JOIN elcohe_normative_versions v
@@ -2837,3 +2866,10 @@ def search_normative_articles(query,actor,limit=24):
                 dict(zip(keys,row))
                 for row in cur.fetchall()
             ]
+
+
+SCHEMA += """
+ALTER TABLE elcohe_normative_index_state
+ADD COLUMN IF NOT EXISTS parser_revision
+INTEGER NOT NULL DEFAULT 1;
+"""

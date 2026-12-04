@@ -22,9 +22,13 @@ MAX_BYTES = 25 * 1024 * 1024
 MAX_PAGES = 600
 
 ARTICLE_HEADER = re.compile(
-    r"(?im)^[ \t]*(?:art(?:[íi]culo)?\.?)"
-    r"[ \t]+(\d+(?:[-–][A-Za-z0-9]+)?)"
+    r"(?im)^[ \t]*"
+    r"(?:art(?:[íi]culo)?\.?)[ \t]+"
+    r"(\d+(?:[-–][A-Za-z0-9]+)?)"
     r"(?=[ \t.:–—-]|$)"
+    r"(?![ \t]+(?:de(?:l|[ \t]+la|[ \t]+los|[ \t]+las)?"
+    r"|en|que|citado|referido|precedente|anterior|siguiente)"
+    r"\b)"
 )
 
 def allowed_source(url: str) -> bool:
