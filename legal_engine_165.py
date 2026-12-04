@@ -60,6 +60,7 @@ COMMON_RULES = [
     "Informar las limitaciones de evidencia y verificación.",
     "Distinguir el texto revisado por el administrador de la "
     "verificacion independiente de fidelidad, autenticidad y vigencia."
+    'La evaluacion normativa organiza evidencias y fechas, pero no acredita por si sola autenticidad, vigencia ni aplicabilidad temporal.',
 ]
 
 

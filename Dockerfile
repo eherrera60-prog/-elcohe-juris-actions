@@ -5,7 +5,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY prueba_registro_165.py prueba_persistencia_165.py arranque_persistencia_165.py app.py auth_access.py oauth_actions_165.py registry.py registry_promotion.py juris_163.py juris_164.py scj_query_strategy_165.py tc_indexed_recovery.py foundation_origin_165.py document_continuity_165.py web_client_165.py portal_validation_165.py portal_research_165.py mcp_server.py decision_number.py public_pages_165.py knowledge_registry_165.py portal_knowledge_165.py knowledge_import_165.py legal_engine_165.py ABOUT.md PRIVACY.md TERMS.md SUPPORT.md ./
 COPY reasoning_scope_165.py ./
 COPY normative_engine_165.py ./
-COPY normative_registry_165.py ./
+COPY normative_registry_165.py normative_assessment_165.py ./
 COPY portal_normative_165.py ./
 ENV PORT=8000
 CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]

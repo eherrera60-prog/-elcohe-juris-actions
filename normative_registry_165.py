@@ -593,6 +593,17 @@ def retrieve_normative_evidence(query, actor):
             )
         )
 
+
+    from normative_assessment_165 import assess_normative_evidence
+
+    for item in response.get("items", []):
+        evidence = read_validation_context(
+            version_id, item["article"]
+        )
+        item["normative_assessment"] = (
+            assess_normative_evidence(evidence)
+        )
+
     return response
 
 
