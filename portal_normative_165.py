@@ -193,6 +193,78 @@ async def normative_search(request: Request):
 
     query = data.get("query", "").strip()
 
+    from auth_access import knowledge_reader_subjects
+
+    actor["knowledge_read_restricted"] = (
+        actor["role"] == "admin"
+        or actor["sub"] in knowledge_reader_subjects()
+    )
+
+    if data.get("operation") in {"revoke", "verify"}:
+        if data.get("confirmed") != "yes":
+            raise HTTPException(422, "Confirmacion requerida.")
+
+        try:
+            review_id = int(data.get("review_id", ""))
+        except ValueError:
+            raise HTTPException(422, "Revision invalida.")
+
+        result = await run_in_threadpool(
+            registry.control_article_review,
+            review_id,
+            data["operation"],
+            data.get("justification", ""),
+            actor
+        )
+
+        return render(
+            "<h2>Control de revision normativa</h2>"
+            f"<p>Estado: {escape(result['status'])}</p>"
+            "<p>Autenticidad y vigencia independientes.</p>"
+            "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
+    if data.get("operation") == "history":
+        rows = await run_in_threadpool(
+            registry.review_history, query, actor
+        )
+
+        body = "<h2>Historial de revisiones normativas</h2>"
+
+        for row in rows:
+            body += (
+                "<section>"
+                f"<h3>Revision {row['id']}</h3>"
+            )
+
+            for key, value in row.items():
+                if value is not None:
+                    body += (
+                        f"<p>{escape(key)}</p>"
+                        f"<pre>{escape(str(value))}</pre>"
+                    )
+
+            if not row["revoked_at"]:
+                body += (
+                    "<form method='post'>"
+                    + hidden(session["csrf"], "revoke") +
+                    f"<input type='hidden' name='review_id' "
+                    f"value='{row['id']}'>"
+                    "<label>Motivo de revocacion</label>"
+                    "<textarea name='justification' required "
+                    "maxlength='4000'></textarea>"
+                    "<label><input type='checkbox' name='confirmed' "
+                    "value='yes' required> Confirmo la revocacion.</label>"
+                    "<button>Revocar revision</button></form>"
+                )
+
+            body += "</section>"
+
+        return render(
+            body + "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
+
     if data.get("operation") == "review":
         require_manager(actor)
 
@@ -255,7 +327,7 @@ async def normative_search(request: Request):
         actor["role"] == "admin"
         and len(result["items"]) == 1
         and result["status"] in {
-            "ARTICLE_CANDIDATE", "ARTICLE_TEXT_REVIEWED"
+            "ARTICLE_CANDIDATE", "ARTICLE_TEXT_REVIEWED", "ARTICLE_TEXT_VERIFIED"
         }
         and not result["items"][0].get("truncated")
     ):
@@ -280,6 +352,39 @@ async def normative_search(request: Request):
             "value='yes' required> He cotejado el texto con el PDF "
             "de esta version documental.</label>"
             "<button>Registrar revision documental</button>"
+            "</form></section>"
+        )
+
+
+    if actor["role"] == "admin" and len(result["items"]) == 1:
+        body += (
+            "<form method='post'>"
+            + hidden(session["csrf"], "history") +
+            f"<input type='hidden' name='query' value='{escape(query)}'>"
+            "<button>Consultar historial de revisiones</button>"
+            "</form>"
+        )
+
+    if (
+        registry.can_verify_normative(actor)
+        and result["status"] == "ARTICLE_TEXT_REVIEWED"
+        and len(result["items"]) == 1
+    ):
+        item = result["items"][0]
+
+        body += (
+            "<section><h2>Verificacion independiente</h2>"
+            "<form method='post'>"
+            + hidden(session["csrf"], "verify") +
+            f"<input type='hidden' name='review_id' "
+            f"value='{item['review_id']}'>"
+            "<label>Fundamento del cotejo independiente</label>"
+            "<textarea name='justification' required "
+            "maxlength='4000'></textarea>"
+            "<label><input type='checkbox' name='confirmed' "
+            "value='yes' required> Confirmo la fidelidad literal "
+            "tras examinar el documento original.</label>"
+            "<button>Registrar verificacion independiente</button>"
             "</form></section>"
         )
 

@@ -89,6 +89,26 @@ ON elcohe_normative_article_reviews
 '''
 
 
+
+SCHEMA += '''
+CREATE TABLE IF NOT EXISTS elcohe_normative_review_revocations (
+    review_id BIGINT PRIMARY KEY
+        REFERENCES elcohe_normative_article_reviews(id),
+    actor TEXT NOT NULL,
+    justification TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS elcohe_normative_review_verifications (
+    review_id BIGINT PRIMARY KEY
+        REFERENCES elcohe_normative_article_reviews(id),
+    verifier TEXT NOT NULL,
+    reviewed_sha256 TEXT NOT NULL,
+    justification TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+'''
+
+
 def init_schema(conn):
     with conn.cursor() as cur:
         for statement in SCHEMA.split(";"):
@@ -453,11 +473,16 @@ def retrieve_normative_evidence(query, actor):
         with connect_db() as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT id,reviewed_text,
-                           reviewed_sha256,created_at
-                    FROM elcohe_normative_article_reviews
-                    WHERE version_id=%s AND article=%s
-                    ORDER BY id DESC LIMIT 1
+                    SELECT r.id,r.reviewed_text,
+                           r.reviewed_sha256,r.created_at
+                    FROM elcohe_normative_article_reviews r
+                    WHERE r.version_id=%s AND r.article=%s
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM elcohe_normative_review_revocations x
+                          WHERE x.review_id=r.id
+                      )
+                    ORDER BY r.id DESC LIMIT 1
                 """, (version_id, reference["article"]))
 
                 review = cur.fetchone()
@@ -468,6 +493,37 @@ def retrieve_normative_evidence(query, actor):
 
         if response["items"][0].get("article_text_reviewed"):
             response["status"] = "ARTICLE_TEXT_REVIEWED"
+
+            item = response["items"][0]
+
+            with connect_db() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("""
+                        SELECT f.reviewed_sha256,f.created_at
+                        FROM elcohe_normative_review_verifications f
+                        JOIN elcohe_normative_article_reviews r
+                            ON r.id=f.review_id
+                        WHERE f.review_id=%s
+                          AND f.verifier<>r.reviewer
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM elcohe_normative_review_revocations x
+                              WHERE x.review_id=f.review_id
+                          )
+                    """, (item["review_id"],))
+
+                    verification = cur.fetchone()
+
+            if (
+                verification
+                and verification[0] == item["reviewed_sha256"]
+            ):
+                item["article_verified"] = True
+                item["text_status"] = "ARTICLE_TEXT_VERIFIED"
+                item["verified_at"] = verification[1].isoformat()
+                response["article_verified"] = True
+                response["status"] = "ARTICLE_TEXT_VERIFIED"
+
 
     return response
 
@@ -613,6 +669,211 @@ def record_article_review(
         "review_id": review_id,
         "reviewed_sha256": sha,
         "article_verified": False,
+        "official_source_verified": False,
+        "vigency_verified": False,
+    }
+
+
+def normative_reviewer_subjects():
+    import os
+    return frozenset(
+        subject.strip()
+        for subject in os.getenv(
+            "ELCOHE_NORMATIVE_REVIEWER_SUBJECTS", ""
+        ).split(",")
+        if subject.strip()
+    )
+
+
+def can_verify_normative(actor):
+    return (
+        actor.get("role") in {"admin", "user"}
+        and bool(actor.get("sub"))
+        and actor["sub"] in normative_reviewer_subjects()
+    )
+
+
+def require_independent_reviewer(actor, author):
+    if not can_verify_normative(actor):
+        raise HTTPException(403, "Revisor normativo no autorizado.")
+
+    if actor["sub"] == author:
+        raise HTTPException(
+            403, "No se permite verificar el cotejo propio."
+        )
+
+
+def review_justification(value):
+    if not isinstance(value, str):
+        raise HTTPException(422, "Justificacion invalida.")
+
+    value = value.strip()
+
+    if not 10 <= len(value) <= 4000:
+        raise HTTPException(422, "Justificacion insuficiente.")
+
+    return value
+
+
+def review_history(query, actor):
+    require_manager(actor)
+
+    evidence = retrieve_normative_evidence(query, actor)
+
+    if len(evidence["items"]) != 1:
+        raise HTTPException(409, "Articulo no identificado.")
+
+    item = evidence["items"][0]
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT r.id,r.reviewer,r.created_at,
+                       r.reviewed_text,r.reviewed_sha256,
+                       r.justification,r.candidate_text,
+                       x.actor,x.justification,x.created_at,
+                       f.verifier,f.justification,f.created_at,
+                       f.reviewed_sha256
+                FROM elcohe_normative_article_reviews r
+                JOIN elcohe_normative_versions v
+                    ON v.id=r.version_id
+                JOIN elcohe_normative_documents d
+                    ON d.id=v.document_id
+                LEFT JOIN elcohe_normative_review_revocations x
+                    ON x.review_id=r.id
+                LEFT JOIN elcohe_normative_review_verifications f
+                    ON f.review_id=r.id
+                WHERE v.sha256=%s
+                  AND d.instrument_type=%s
+                  AND d.instrument_number=%s
+                  AND r.article=%s
+                ORDER BY r.id DESC
+            """, (
+                item["document_sha256"],
+                item["instrument_type"],
+                item["instrument_number"],
+                item["article"]
+            ))
+
+            keys = (
+                "id", "reviewer", "created_at",
+                "text", "sha256", "justification",
+                "candidate_text", "revoked_by",
+                "revocation_reason", "revoked_at",
+                "verifier", "verification_reason",
+                "verified_at", "verified_sha256"
+            )
+
+            return [
+                dict(zip(keys, row))
+                for row in cur.fetchall()
+            ]
+
+
+def control_article_review(
+    review_id, operation, justification, actor
+):
+    if operation == "revoke":
+        require_manager(actor)
+    elif operation == "verify":
+        if not can_verify_normative(actor):
+            raise HTTPException(403, "Revisor no autorizado.")
+    else:
+        raise HTTPException(422, "Operacion invalida.")
+
+    if type(review_id) is not int or review_id < 1:
+        raise HTTPException(422, "Revision invalida.")
+
+    justification = review_justification(justification)
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT r.version_id,r.reviewer,
+                       r.reviewed_text,r.reviewed_sha256,
+                       d.visibility,d.active
+                FROM elcohe_normative_article_reviews r
+                JOIN elcohe_normative_versions v
+                    ON v.id=r.version_id
+                JOIN elcohe_normative_documents d
+                    ON d.id=v.document_id
+                WHERE r.id=%s
+                FOR UPDATE OF r
+            """, (review_id,))
+
+            row = cur.fetchone()
+
+            if not row:
+                raise HTTPException(404, "Revision no localizada.")
+
+            version_id, author, text, sha, visibility, active = row
+
+            if not active:
+                raise HTTPException(409, "Documento inactivo.")
+
+            if (
+                visibility == "ADMIN"
+                and actor.get("role") != "admin"
+                and actor.get("knowledge_read_restricted") is not True
+            ):
+                raise HTTPException(403, "Documento restringido.")
+
+            cur.execute("""
+                SELECT 1
+                FROM elcohe_normative_review_revocations
+                WHERE review_id=%s
+            """, (review_id,))
+
+            if cur.fetchone():
+                raise HTTPException(409, "Revision ya revocada.")
+
+            if operation == "revoke":
+                cur.execute("""
+                    INSERT INTO elcohe_normative_review_revocations
+                        (review_id,actor,justification)
+                    VALUES (%s,%s,%s)
+                """, (review_id, actor["sub"], justification))
+
+                status = "ARTICLE_REVIEW_REVOKED"
+
+            else:
+                require_independent_reviewer(actor, author)
+
+                if hashlib.sha256(text.encode("utf-8")).hexdigest() != sha:
+                    raise HTTPException(409, "Integridad incompatible.")
+
+                cur.execute("""
+                    SELECT 1
+                    FROM elcohe_normative_review_verifications
+                    WHERE review_id=%s
+                """, (review_id,))
+
+                if cur.fetchone():
+                    raise HTTPException(409, "Revision ya verificada.")
+
+                cur.execute("""
+                    INSERT INTO elcohe_normative_review_verifications
+                        (review_id,verifier,reviewed_sha256,justification)
+                    VALUES (%s,%s,%s,%s)
+                """, (
+                    review_id, actor["sub"], sha, justification
+                ))
+
+                status = "ARTICLE_TEXT_VERIFIED"
+
+            cur.execute("""
+                INSERT INTO elcohe_normative_audit
+                    (actor,action,version_id)
+                VALUES (%s,%s,%s)
+            """, (actor["sub"], status, version_id))
+
+    return {
+        "status": status,
+        "review_id": review_id,
         "official_source_verified": False,
         "vigency_verified": False,
     }
