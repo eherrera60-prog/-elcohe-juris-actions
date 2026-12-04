@@ -120,7 +120,7 @@ def retrieve_knowledge(query, actor, limit=6):
 
 def safe_normative_evidence(query, actor):
     try:
-        return normative.retrieve_normative_evidence(
+        return normative.retrieve_normative_context(
             query, actor
         )
     except HTTPException as exc:

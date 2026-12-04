@@ -2100,3 +2100,740 @@ def legal_decision_history(query, actor):
         })
 
     return output
+
+
+MULTI_INSTRUMENT_PATTERN = re.compile(
+    r"\b(ley|decreto|resoluci[oó]n)\s+"
+    r"(?:n[uú]m(?:ero)?\.?\s*|no\.?\s*)?"
+    r"(\d+(?:-\d+)?)\b",
+    re.I
+)
+
+MULTI_ARTICLE_PATTERN = re.compile(
+    r"\bart(?:[íi]culos?|s)?\.?\s+"
+    r"(\d+(?:-[a-z0-9]+)?"
+    r"(?:\s*(?:,|;|\by\b|\be\b)\s*"
+    r"\d+(?:-[a-z0-9]+)?)*)",
+    re.I
+)
+
+
+def parse_multiple_normative_references(query):
+    import unicodedata
+
+    if not isinstance(query, str):
+        raise HTTPException(422, "Consulta inválida.")
+
+    if not 2 <= len(query.strip()) <= 500:
+        raise HTTPException(422, "Consulta inválida.")
+
+    def normalize(value):
+        return "".join(
+            c for c in unicodedata.normalize(
+                "NFKD", value.lower()
+            )
+            if not unicodedata.combining(c)
+        )
+
+    instruments = [
+        {
+            "kind": normalize(m.group(1)),
+            "number": m.group(2),
+            "start": m.start(),
+            "end": m.end()
+        }
+        for m in MULTI_INSTRUMENT_PATTERN.finditer(query)
+    ]
+
+    groups = [
+        {
+            "articles": [
+                value.upper()
+                for value in re.findall(
+                    r"\d+(?:-[a-z0-9]+)?",
+                    m.group(1), re.I
+                )
+            ],
+            "start": m.start(),
+            "end": m.end()
+        }
+        for m in MULTI_ARTICLE_PATTERN.finditer(query)
+    ]
+
+    filters = list(dict.fromkeys(
+        (item["kind"], item["number"])
+        for item in instruments
+    ))
+
+    def response(status, references=None):
+        return {
+            "status": status,
+            "references": references or [],
+            "instrument_filters": filters
+        }
+
+    if not groups:
+        return response("NO_EXPLICIT_ARTICLES")
+
+    if not instruments:
+        return response("INSTRUMENT_UNSPECIFIED")
+
+    references = []
+
+    if len(filters) == 1:
+        kind, number = filters[0]
+
+        for group in groups:
+            for article in group["articles"]:
+                references.append((kind, number, article))
+
+    else:
+        for group in groups:
+            following = [
+                item for item in instruments
+                if item["start"] >= group["end"]
+            ]
+
+            if not following:
+                return response(
+                    "AMBIGUOUS_INSTRUMENT_ASSOCIATION"
+                )
+
+            item = following[0]
+
+            connector = query[
+                group["end"]:item["start"]
+            ].strip().lower()
+
+            if not re.fullmatch(
+                r"(?:de\s+la|del|de)", connector
+            ):
+                return response(
+                    "AMBIGUOUS_INSTRUMENT_ASSOCIATION"
+                )
+
+            for article in group["articles"]:
+                references.append((
+                    item["kind"], item["number"], article
+                ))
+
+    references = list(dict.fromkeys(references))
+
+    if len(references) > 20:
+        raise HTTPException(
+            422, "Máximo de veinte referencias por consulta."
+        )
+
+    return response(
+        "EXPLICIT_REFERENCES_PARSED",
+        [
+            {
+                "instrument_type": kind,
+                "instrument_number": number,
+                "article": article
+            }
+            for kind, number, article in references
+        ]
+    )
+
+
+def retrieve_multiple_normative_evidence(query, actor):
+    if (
+        actor.get("role") not in {"admin", "user"}
+        or not actor.get("sub")
+    ):
+        raise HTTPException(403, "Acceso no autorizado.")
+
+    parsed = parse_multiple_normative_references(query)
+
+    response = {
+        **parsed,
+        "items": [],
+        "unresolved_references": [],
+        "retrieval_mode": "EXPLICIT_MULTIARTICLE",
+        "official_source_verified": False,
+        "article_verified": False,
+        "vigency_verified": False,
+        "review_required": True
+    }
+
+    if not parsed["references"]:
+        return response
+
+    for reference in parsed["references"]:
+        canonical = (
+            f"Artículo {reference['article']} "
+            f"de {reference['instrument_type']} "
+            f"{reference['instrument_number']}"
+        )
+
+        result = retrieve_normative_evidence(
+            canonical, actor
+        )
+
+        if result["status"] in {
+            "ARTICLE_CANDIDATE",
+            "ARTICLE_TEXT_REVIEWED",
+            "ARTICLE_TEXT_VERIFIED"
+        } and len(result.get("items", [])) == 1:
+
+            response["items"].append({
+                **result["items"][0],
+                "retrieval_basis": "EXPLICIT_REFERENCE",
+                "individual_retrieval_status": result["status"],
+                "legal_applicability_verified": False
+            })
+
+        else:
+            response["unresolved_references"].append({
+                **reference,
+                "status": result["status"]
+            })
+
+    if response["items"]:
+        response["status"] = (
+            "MULTIPLE_REFERENCES_PARTIALLY_RECOVERED"
+            if response["unresolved_references"]
+            else "MULTIPLE_REFERENCES_RECOVERED"
+        )
+    else:
+        response["status"] = "NO_REFERENCES_RECOVERED"
+
+    return response
+
+
+# BLOQUE III: RECUPERACION TEMATICA NORMATIVA
+
+SCHEMA += """
+CREATE INDEX IF NOT EXISTS elcohe_normative_pages_spanish_fts
+ON elcohe_normative_pages
+USING GIN (to_tsvector('spanish', prepared_text));
+"""
+
+
+def search_normative_pages(query, actor, limit=24):
+    if (
+        actor.get("role") not in {"admin", "user"}
+        or not actor.get("sub")
+    ):
+        raise HTTPException(403, "Acceso no autorizado.")
+
+    if (
+        not isinstance(query, str)
+        or not 2 <= len(query.strip()) <= 500
+        or type(limit) is not int
+        or not 1 <= limit <= 50
+    ):
+        raise HTTPException(422, "Consulta inválida.")
+
+    parsed = parse_multiple_normative_references(query)
+
+    filters = parsed["instrument_filters"]
+
+    restricted = (
+        actor["role"] == "admin"
+        or actor.get("knowledge_read_restricted") is True
+    )
+
+    thematic_query = MULTI_INSTRUMENT_PATTERN.sub(" ", query)
+    thematic_query = MULTI_ARTICLE_PATTERN.sub(" ", thematic_query)
+    thematic_query = thematic_query.strip()
+
+    if not thematic_query:
+        return []
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute("""
+                WITH terms AS (
+                    SELECT
+                        websearch_to_tsquery(
+                            'spanish', %s
+                        ) AS strict_query,
+                        to_tsvector(
+                            'spanish', %s
+                        ) AS words
+                ),
+                queries AS (
+                    SELECT strict_query,
+                        COALESCE(
+                            (
+                                SELECT to_tsquery(
+                                    'spanish',
+                                    string_agg(
+                                        quote_literal(word),
+                                        ' | '
+                                    )
+                                )
+                                FROM unnest(
+                                    tsvector_to_array(words)
+                                ) AS word
+                            ),
+                            ''::tsquery
+                        ) AS broad_query
+                    FROM terms
+                )
+                SELECT
+                    d.instrument_type,
+                    d.instrument_number,
+                    v.id,
+                    v.sha256,
+                    p.page,
+                    p.prepared_text,
+                    (
+                        4 * ts_rank(
+                            to_tsvector(
+                                'spanish',p.prepared_text
+                            ),
+                            q.strict_query
+                        )
+                        + ts_rank(
+                            to_tsvector(
+                                'spanish',p.prepared_text
+                            ),
+                            q.broad_query
+                        )
+                    ) AS relevance
+                FROM elcohe_normative_pages p
+                JOIN elcohe_normative_versions v
+                    ON v.id=p.version_id
+                JOIN elcohe_normative_documents d
+                    ON d.id=v.document_id
+                CROSS JOIN queries q
+                WHERE d.active=TRUE
+                  AND (d.visibility='GENERAL' OR %s)
+                  AND v.version=(
+                      SELECT MAX(v2.version)
+                      FROM elcohe_normative_versions v2
+                      WHERE v2.document_id=d.id
+                  )
+                  AND (
+                      %s OR
+                      (d.instrument_type || ':' ||
+                       d.instrument_number) = ANY(%s::text[])
+                  )
+                  AND to_tsvector(
+                      'spanish',p.prepared_text
+                  ) @@ q.broad_query
+                ORDER BY relevance DESC,
+                         v.id,p.page
+                LIMIT %s
+            """, (
+                thematic_query,
+                thematic_query,
+                restricted,
+                not bool(filters),
+                [f"{kind}:{number}" for kind,number in filters],
+                limit
+            ))
+
+            keys = (
+                "instrument_type",
+                "instrument_number",
+                "version_id",
+                "document_sha256",
+                "page",
+                "text",
+                "relevance"
+            )
+
+            return [
+                dict(zip(keys,row))
+                for row in cur.fetchall()
+            ]
+
+
+def search_thematic_normative_evidence(
+    query, actor, limit=6
+):
+    from normative_engine_165 import ARTICLE_HEADER
+
+    if type(limit) is not int or not 1 <= limit <= 10:
+        raise HTTPException(422, "Límite inválido.")
+
+    hits = search_normative_articles(query,actor,24)
+
+    response = {
+        "status": "NO_THEMATIC_CANDIDATES",
+        "retrieval_mode": "POSTGRESQL_SPANISH_LEXICAL",
+        "items": [],
+        "unresolved_references": [],
+        "official_source_verified": False,
+        "article_verified": False,
+        "vigency_verified": False,
+        "legal_applicability_verified": False,
+        "corpus_search_complete": False,
+        "review_required": True
+    }
+
+    seen = set()
+    attempts = 0
+
+    for hit in hits:
+        for heading in ARTICLE_HEADER.finditer(hit["text"]):
+            article = heading.group(1).upper().replace("–","-")
+
+            key = (
+                hit["instrument_type"],
+                hit["instrument_number"],
+                article
+            )
+
+            if key in seen:
+                continue
+
+            seen.add(key)
+            attempts += 1
+
+            kind, number, article = key
+
+            canonical = (
+                f"Artículo {article} de {kind} {number}"
+            )
+
+            result = retrieve_normative_evidence(
+                canonical,actor
+            )
+
+            items = result.get("items",[])
+
+            if (
+                result["status"] in {
+                    "ARTICLE_CANDIDATE",
+                    "ARTICLE_TEXT_REVIEWED",
+                    "ARTICLE_TEXT_VERIFIED"
+                }
+                and len(items) == 1
+                and items[0].get("document_sha256")
+                    == hit["document_sha256"]
+            ):
+                response["items"].append({
+                    **items[0],
+                    "retrieval_basis": "THEMATIC_CANDIDATE",
+                    "individual_retrieval_status": result["status"],
+                    "matched_page": hit["page"],
+                    "page_relevance": float(hit["relevance"]),
+                    "legal_applicability_verified": False
+                })
+
+            else:
+                response["unresolved_references"].append({
+                    "instrument_type": kind,
+                    "instrument_number": number,
+                    "article": article,
+                    "status": (
+                        "VERSION_CHANGED_OR_UNRESOLVED"
+                    )
+                })
+
+            if (
+                len(response["items"]) >= limit
+                or attempts >= 24
+            ):
+                break
+
+        if (
+            len(response["items"]) >= limit
+            or attempts >= 24
+        ):
+            break
+
+    if response["items"]:
+        response["status"] = "THEMATIC_CANDIDATES_RECOVERED"
+
+    response["matched_pages"] = len(hits)
+
+    return response
+
+
+def retrieve_normative_context(query, actor):
+    parsed = parse_multiple_normative_references(query)
+
+    if len(parsed["references"]) == 1:
+        reference = parsed["references"][0]
+
+        canonical = (
+            f"Artículo {reference['article']} de "
+            f"{reference['instrument_type']} "
+            f"{reference['instrument_number']}"
+        )
+
+        return retrieve_normative_evidence(
+            canonical,actor
+        )
+
+    if len(parsed["references"]) > 1:
+        return retrieve_multiple_normative_evidence(
+            query,actor
+        )
+
+    if parsed["status"] in {
+        "AMBIGUOUS_INSTRUMENT_ASSOCIATION",
+        "INSTRUMENT_UNSPECIFIED"
+    }:
+        return retrieve_multiple_normative_evidence(
+            query,actor
+        )
+
+    return search_thematic_normative_evidence(
+        query,actor
+    )
+
+
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS elcohe_normative_article_index (
+    version_id BIGINT NOT NULL
+        REFERENCES elcohe_normative_versions(id),
+    article TEXT NOT NULL,
+    start_page INTEGER NOT NULL,
+    end_page INTEGER NOT NULL,
+    candidate_text TEXT NOT NULL,
+    PRIMARY KEY(version_id,article)
+);
+
+CREATE TABLE IF NOT EXISTS elcohe_normative_index_state (
+    version_id BIGINT PRIMARY KEY
+        REFERENCES elcohe_normative_versions(id),
+    indexed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS elcohe_normative_articles_fts
+ON elcohe_normative_article_index
+USING GIN (to_tsvector('spanish',candidate_text));
+"""
+
+
+def build_normative_article_index(pages,kind,number):
+    from normative_engine_165 import (
+        ARTICLE_HEADER,
+        locate_instrument_article
+    )
+
+    body = separate_legislative_closure(pages)["body_pages"]
+
+    articles = list(dict.fromkeys(
+        heading.group(1).upper().replace("–","-")
+        for page in body
+        for heading in ARTICLE_HEADER.finditer(page["text"])
+    ))
+
+    indexed = []
+
+    for article in articles:
+        result = locate_instrument_article(
+            body,kind,number,article
+        )
+
+        candidates = result.get("candidates",[])
+
+        if (
+            result["status"] == "ARTICLE_CANDIDATE"
+            and len(candidates) == 1
+            and not candidates[0].get("truncated")
+        ):
+            indexed.append(candidates[0])
+
+    return indexed
+
+
+def ensure_normative_article_index(conn,actor):
+    restricted = (
+        actor["role"] == "admin"
+        or actor.get("knowledge_read_restricted") is True
+    )
+
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT v.id,d.instrument_type,
+                   d.instrument_number,v.page_count
+            FROM elcohe_normative_versions v
+            JOIN elcohe_normative_documents d
+                ON d.id=v.document_id
+            WHERE d.active=TRUE
+              AND (d.visibility='GENERAL' OR %s)
+              AND v.version=(
+                  SELECT MAX(v2.version)
+                  FROM elcohe_normative_versions v2
+                  WHERE v2.document_id=d.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM elcohe_normative_index_state s
+                  WHERE s.version_id=v.id
+              )
+            ORDER BY v.id
+            LIMIT 20
+        """,(restricted,))
+
+        pending = cur.fetchall()
+
+        for version_id,kind,number,count in pending:
+            cur.execute("""
+                SELECT id FROM elcohe_normative_versions
+                WHERE id=%s FOR UPDATE
+            """,(version_id,))
+
+            cur.execute("""
+                SELECT 1 FROM elcohe_normative_index_state
+                WHERE version_id=%s
+            """,(version_id,))
+
+            if cur.fetchone():
+                continue
+
+            cur.execute("""
+                SELECT page,prepared_text
+                FROM elcohe_normative_pages
+                WHERE version_id=%s
+                ORDER BY page
+            """,(version_id,))
+
+            pages = [
+                {"page":page,"text":text}
+                for page,text in cur.fetchall()
+            ]
+
+            if [p["page"] for p in pages] != list(
+                range(1,count+1)
+            ):
+                continue
+
+            articles = build_normative_article_index(
+                pages,kind,number
+            )
+
+            for item in articles:
+                cur.execute("""
+                    INSERT INTO elcohe_normative_article_index
+                    (version_id,article,start_page,
+                     end_page,candidate_text)
+                    VALUES (%s,%s,%s,%s,%s)
+                    ON CONFLICT(version_id,article)
+                    DO NOTHING
+                """,(
+                    version_id,
+                    item["article"],
+                    item["start_page"],
+                    item["end_page"],
+                    item["text"]
+                ))
+
+            cur.execute("""
+                INSERT INTO elcohe_normative_index_state
+                (version_id) VALUES (%s)
+                ON CONFLICT DO NOTHING
+            """,(version_id,))
+
+
+def search_normative_articles(query,actor,limit=24):
+    if (
+        actor.get("role") not in {"admin","user"}
+        or not actor.get("sub")
+    ):
+        raise HTTPException(403,"Acceso no autorizado.")
+
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise HTTPException(422,"Límite inválido.")
+
+    parsed = parse_multiple_normative_references(query)
+
+    filters = [
+        f"{kind}:{number}"
+        for kind,number in parsed["instrument_filters"]
+    ]
+
+    terms = MULTI_INSTRUMENT_PATTERN.sub(" ",query)
+    terms = MULTI_ARTICLE_PATTERN.sub(" ",terms)
+
+    restricted = (
+        actor["role"] == "admin"
+        or actor.get("knowledge_read_restricted") is True
+    )
+
+    with connect_db() as conn:
+        init_schema(conn)
+        ensure_normative_article_index(conn,actor)
+
+        with conn.cursor() as cur:
+            cur.execute("""
+                WITH terms AS (
+                    SELECT websearch_to_tsquery(
+                        'spanish',%s
+                    ) AS strict_query,
+                    to_tsvector('spanish',%s) AS words
+                ),
+                queries AS (
+                    SELECT strict_query,
+                        COALESCE((
+                            SELECT to_tsquery(
+                                'spanish',
+                                string_agg(
+                                    quote_literal(word),' | '
+                                )
+                            )
+                            FROM unnest(
+                                tsvector_to_array(words)
+                            ) AS word
+                        ),''::tsquery) AS broad_query
+                    FROM terms
+                )
+                SELECT d.instrument_type,
+                       d.instrument_number,
+                       v.id,v.sha256,
+                       a.start_page,a.candidate_text,
+                       (
+                           4 * ts_rank(
+                               to_tsvector(
+                                   'spanish',a.candidate_text
+                               ),q.strict_query
+                           )
+                           + ts_rank(
+                               to_tsvector(
+                                   'spanish',a.candidate_text
+                               ),q.broad_query
+                           )
+                       ) AS relevance
+                FROM elcohe_normative_article_index a
+                JOIN elcohe_normative_versions v
+                    ON v.id=a.version_id
+                JOIN elcohe_normative_documents d
+                    ON d.id=v.document_id
+                CROSS JOIN queries q
+                WHERE d.active=TRUE
+                  AND (d.visibility='GENERAL' OR %s)
+                  AND v.version=(
+                      SELECT MAX(v2.version)
+                      FROM elcohe_normative_versions v2
+                      WHERE v2.document_id=d.id
+                  )
+                  AND (
+                      %s OR
+                      (d.instrument_type || ':' ||
+                       d.instrument_number)=ANY(%s::text[])
+                  )
+                  AND to_tsvector(
+                      'spanish',a.candidate_text
+                  ) @@ q.broad_query
+                ORDER BY relevance DESC,v.id,a.article
+                LIMIT %s
+            """,(
+                terms,terms,restricted,
+                not bool(filters),filters,limit
+            ))
+
+            keys = (
+                "instrument_type",
+                "instrument_number",
+                "version_id",
+                "document_sha256",
+                "page",
+                "text",
+                "relevance"
+            )
+
+            return [
+                dict(zip(keys,row))
+                for row in cur.fetchall()
+            ]
