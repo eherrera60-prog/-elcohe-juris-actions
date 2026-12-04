@@ -193,6 +193,91 @@ async def normative_search(request: Request):
 
     query = data.get("query", "").strip()
 
+    if data.get("operation") == "official_compare":
+        require_manager(actor)
+
+        result = await registry.compare_official_document(
+            query,
+            data.get("document_sha256", ""),
+            actor
+        )
+
+        body = "<h2>Comparacion con fuente oficial</h2>"
+
+        for key, value in result.items():
+            body += (
+                f"<p>{escape(key)}: "
+                f"{escape(str(value))}</p>"
+            )
+
+        return render(
+            body + "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
+    if data.get("operation") == "validation_record":
+        require_manager(actor)
+
+        if data.get("confirmed") != "yes":
+            raise HTTPException(422, "Confirmacion requerida.")
+
+        try:
+            page = int(data.get("source_page", ""))
+        except ValueError:
+            raise HTTPException(422, "Pagina invalida.")
+
+        payload = {
+            "evidence_type": data.get("evidence_type", ""),
+            "source_url": data.get("source_url", ""),
+            "source_sha256": data.get("source_sha256", ""),
+            "source_page": page,
+            "evidence_text": data.get("evidence_text", ""),
+            "event_date": data.get("event_date", ""),
+            "justification": data.get("justification", "")
+        }
+
+        result = await run_in_threadpool(
+            registry.record_normative_validation_evidence,
+            query,
+            data.get("document_sha256", ""),
+            payload,
+            actor
+        )
+
+        return render(
+            "<h2>Evidencia normativa registrada</h2>"
+            f"<p>Estado: {escape(result['status'])}</p>"
+            f"<p>Evidencia: {result['evidence_id']}</p>"
+            "<p>Pendiente de verificacion juridica.</p>"
+            "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
+    if data.get("operation") == "validation_history":
+        require_manager(actor)
+
+        rows = await run_in_threadpool(
+            registry.list_normative_validation_evidence,
+            query, actor
+        )
+
+        body = "<h2>Evidencias de autenticidad y vigencia</h2>"
+
+        for row in rows:
+            body += "<section>"
+
+            for key, value in row.items():
+                if value is not None:
+                    body += (
+                        f"<p>{escape(key)}</p>"
+                        f"<pre>{escape(str(value))}</pre>"
+                    )
+
+            body += "</section>"
+
+        return render(
+            body + "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
+
     from auth_access import knowledge_reader_subjects
 
     actor["knowledge_read_restricted"] = (
@@ -385,6 +470,77 @@ async def normative_search(request: Request):
             "value='yes' required> Confirmo la fidelidad literal "
             "tras examinar el documento original.</label>"
             "<button>Registrar verificacion independiente</button>"
+            "</form></section>"
+        )
+
+
+    if actor["role"] == "admin" and len(result["items"]) == 1:
+        item = result["items"][0]
+
+        fields = (
+            f"<input type='hidden' name='query' "
+            f"value='{escape(query)}'>"
+            f"<input type='hidden' name='document_sha256' "
+            f"value='{escape(item['document_sha256'])}'>"
+        )
+
+        body += (
+            "<section><h2>Autenticidad y vigencia normativa</h2>"
+            "<form method='post'>"
+            + hidden(session["csrf"], "official_compare")
+            + fields +
+            "<button>Comparar documento con fuente oficial</button>"
+            "</form>"
+            "<form method='post'>"
+            + hidden(session["csrf"], "validation_history")
+            + fields +
+            "<button>Consultar evidencias normativas</button>"
+            "</form>"
+            "<form method='post'>"
+            + hidden(session["csrf"], "validation_record")
+            + fields +
+            "<label>Tipo de evidencia</label>"
+            "<select name='evidence_type'>"
+        )
+
+        labels = {
+            "OFFICIAL_SOURCE": "Procedencia oficial",
+            "INSTRUMENT_IDENTITY": "Identidad del instrumento",
+            "PROMULGATION": "Promulgacion",
+            "OFFICIAL_PUBLICATION": "Publicacion oficial",
+            "ENTRY_INTO_FORCE": "Entrada en vigor",
+            "AMENDMENT": "Modificacion",
+            "REPEAL": "Derogacion",
+            "TRANSITIONAL_PROVISION": "Disposicion transitoria",
+            "TEMPORAL_APPLICABILITY": "Aplicabilidad temporal"
+        }
+
+        for key, label in labels.items():
+            body += (
+                f"<option value='{key}'>{label}</option>"
+            )
+
+        body += (
+            "</select>"
+            "<label>URL oficial declarada</label>"
+            f"<input name='source_url' required maxlength='2000' "
+            f"value='{escape(item['source_url'])}'>"
+            "<label>SHA-256 de la evidencia</label>"
+            "<input name='source_sha256' required maxlength='64'>"
+            "<label>Pagina</label>"
+            "<input type='number' name='source_page' min='1' required>"
+            "<label>Fecha del evento juridico</label>"
+            "<input type='date' name='event_date'>"
+            "<label>Texto documental</label>"
+            "<textarea name='evidence_text' required "
+            "maxlength='50000'></textarea>"
+            "<label>Justificacion</label>"
+            "<textarea name='justification' required "
+            "maxlength='4000'></textarea>"
+            "<label><input type='checkbox' name='confirmed' "
+            "value='yes' required> Confirmo el registro de evidencia "
+            "pendiente de verificacion.</label>"
+            "<button>Registrar evidencia normativa</button>"
             "</form></section>"
         )
 

@@ -109,6 +109,42 @@ CREATE TABLE IF NOT EXISTS elcohe_normative_review_verifications (
 '''
 
 
+
+SCHEMA += '''
+CREATE TABLE IF NOT EXISTS elcohe_normative_validation_evidence (
+    id BIGSERIAL PRIMARY KEY,
+    version_id BIGINT NOT NULL
+        REFERENCES elcohe_normative_versions(id),
+    evidence_type TEXT NOT NULL CHECK (
+        evidence_type IN (
+            'OFFICIAL_SOURCE',
+            'INSTRUMENT_IDENTITY',
+            'PROMULGATION',
+            'OFFICIAL_PUBLICATION',
+            'ENTRY_INTO_FORCE',
+            'AMENDMENT',
+            'REPEAL',
+            'TRANSITIONAL_PROVISION',
+            'TEMPORAL_APPLICABILITY'
+        )
+    ),
+    article TEXT,
+    source_url TEXT NOT NULL,
+    source_sha256 TEXT,
+    source_page INTEGER CHECK (source_page > 0),
+    evidence_text TEXT NOT NULL,
+    event_date DATE,
+    assessment_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    justification TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS elcohe_normative_validation_lookup
+ON elcohe_normative_validation_evidence
+(version_id,evidence_type,id DESC);
+'''
+
+
 def init_schema(conn):
     with conn.cursor() as cur:
         for statement in SCHEMA.split(";"):
@@ -877,3 +913,304 @@ def control_article_review(
         "official_source_verified": False,
         "vigency_verified": False,
     }
+
+
+VALIDATION_EVIDENCE_TYPES = frozenset({
+    "OFFICIAL_SOURCE",
+    "INSTRUMENT_IDENTITY",
+    "PROMULGATION",
+    "OFFICIAL_PUBLICATION",
+    "ENTRY_INTO_FORCE",
+    "AMENDMENT",
+    "REPEAL",
+    "TRANSITIONAL_PROVISION",
+    "TEMPORAL_APPLICABILITY",
+})
+
+
+def validate_normative_evidence_payload(payload):
+    from datetime import date
+    from normative_engine_165 import allowed_source
+
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "Evidencia invalida.")
+
+    kind = payload.get("evidence_type")
+
+    if not isinstance(kind, str) or kind not in VALIDATION_EVIDENCE_TYPES:
+        raise HTTPException(422, "Tipo de evidencia invalido.")
+
+    url = payload.get("source_url", "")
+
+    if (
+        not isinstance(url, str)
+        or len(url) > 2000
+        or not allowed_source(url)
+    ):
+        raise HTTPException(422, "Fuente oficial no admitida.")
+
+    sha = payload.get("source_sha256", "")
+
+    if not isinstance(sha, str) or not re.fullmatch(
+        r"[a-f0-9]{64}", sha
+    ):
+        raise HTTPException(422, "Huella documental invalida.")
+
+    page = payload.get("source_page")
+
+    if type(page) is not int or not 1 <= page <= 100000:
+        raise HTTPException(422, "Pagina de evidencia invalida.")
+
+    text = payload.get("evidence_text", "")
+
+    if not isinstance(text, str) or not 10 <= len(text.strip()) <= 50000:
+        raise HTTPException(422, "Texto de evidencia invalido.")
+
+    justification = review_justification(
+        payload.get("justification", "")
+    )
+
+    event_date = payload.get("event_date")
+
+    if event_date:
+        try:
+            event_date = date.fromisoformat(event_date)
+        except (ValueError, TypeError):
+            raise HTTPException(422, "Fecha de evento invalida.")
+    else:
+        event_date = None
+
+    if kind in {
+        "PROMULGATION",
+        "OFFICIAL_PUBLICATION",
+        "ENTRY_INTO_FORCE",
+        "TEMPORAL_APPLICABILITY"
+    } and event_date is None:
+        raise HTTPException(422, "Fecha juridica requerida.")
+
+    return {
+        "evidence_type": kind,
+        "source_url": url,
+        "source_sha256": sha,
+        "source_page": page,
+        "evidence_text": text.strip(),
+        "event_date": event_date,
+        "justification": justification,
+    }
+
+
+def record_normative_validation_evidence(
+    query, expected_sha, payload, actor
+):
+    require_manager(actor)
+
+    data = validate_normative_evidence_payload(payload)
+
+    result = retrieve_normative_evidence(query, actor)
+
+    if len(result["items"]) != 1 or result["status"] not in {
+        "ARTICLE_CANDIDATE",
+        "ARTICLE_TEXT_REVIEWED",
+        "ARTICLE_TEXT_VERIFIED"
+    }:
+        raise HTTPException(409, "Articulo no identificado univocamente.")
+
+    item = result["items"][0]
+
+    if item["document_sha256"] != expected_sha:
+        raise HTTPException(409, "Version documental incompatible.")
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT id
+                FROM elcohe_normative_documents
+                WHERE instrument_type=%s
+                  AND instrument_number=%s
+                  AND active=TRUE
+                FOR UPDATE
+            """, (
+                item["instrument_type"],
+                item["instrument_number"]
+            ))
+
+            document = cur.fetchone()
+
+            if not document:
+                raise HTTPException(404, "Documento no disponible.")
+
+            cur.execute("""
+                SELECT id,sha256,page_count
+                FROM elcohe_normative_versions
+                WHERE document_id=%s
+                ORDER BY version DESC
+                LIMIT 1
+            """, (document[0],))
+
+            version = cur.fetchone()
+
+            if not version or version[1] != expected_sha:
+                raise HTTPException(409, "Version documental modificada.")
+
+            if data["source_sha256"] == expected_sha:
+                if data["source_page"] > version[2]:
+                    raise HTTPException(422, "Pagina fuera del documento.")
+
+            cur.execute("""
+                INSERT INTO elcohe_normative_validation_evidence (
+                    version_id,evidence_type,article,
+                    source_url,source_sha256,source_page,
+                    evidence_text,event_date,justification,actor
+                )
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                RETURNING id
+            """, (
+                version[0],
+                data["evidence_type"],
+                item["article"],
+                data["source_url"],
+                data["source_sha256"],
+                data["source_page"],
+                data["evidence_text"],
+                data["event_date"],
+                data["justification"],
+                actor["sub"]
+            ))
+
+            evidence_id = cur.fetchone()[0]
+
+            cur.execute("""
+                INSERT INTO elcohe_normative_audit
+                    (actor,action,version_id)
+                VALUES (%s,'VALIDATION_EVIDENCE_RECORDED',%s)
+            """, (actor["sub"], version[0]))
+
+    return {
+        "status": "VALIDATION_EVIDENCE_RECORDED",
+        "evidence_id": evidence_id,
+        "evidence_type": data["evidence_type"],
+        "evidence_status": "PENDING_VERIFICATION",
+        "official_source_verified": False,
+        "instrument_identity_verified": False,
+        "vigency_verified": False,
+        "review_required": True
+    }
+
+
+async def compare_official_document(
+    query, expected_sha, actor
+):
+    from normative_engine_165 import recover_document
+    from starlette.concurrency import run_in_threadpool
+
+    require_manager(actor)
+
+    evidence = await run_in_threadpool(
+        retrieve_normative_evidence, query, actor
+    )
+
+    if len(evidence["items"]) != 1:
+        raise HTTPException(409, "Articulo no identificado.")
+
+    item = evidence["items"][0]
+
+    if item["document_sha256"] != expected_sha:
+        raise HTTPException(409, "Version documental incompatible.")
+
+    document = await recover_document(item["source_url"])
+
+    if not document.get("document_recovered"):
+        return {
+            "status": "OFFICIAL_SOURCE_UNAVAILABLE",
+            "recovery_status": document.get("status"),
+            "official_source_verified": False,
+            "instrument_identity_verified": False,
+            "vigency_verified": False,
+            "review_required": True
+        }
+
+    content = document.get("content")
+
+    if not isinstance(content, bytes):
+        raise HTTPException(502, "Contenido documental invalido.")
+
+    actual_sha = hashlib.sha256(content).hexdigest()
+
+    if actual_sha != document.get("sha256"):
+        raise HTTPException(502, "Integridad de recuperacion incompatible.")
+
+    matches = actual_sha == expected_sha
+
+    return {
+        "status": (
+            "OFFICIAL_DOCUMENT_HASH_MATCH"
+            if matches else
+            "OFFICIAL_DOCUMENT_HASH_MISMATCH"
+        ),
+        "source_url": item["source_url"],
+        "stored_sha256": expected_sha,
+        "recovered_sha256": actual_sha,
+        "document_hash_matches": matches,
+        "document_recovered": True,
+        "official_source_verified": False,
+        "instrument_identity_verified": False,
+        "vigency_verified": False,
+        "review_required": True
+    }
+
+
+def list_normative_validation_evidence(query, actor):
+    require_manager(actor)
+
+    result = retrieve_normative_evidence(query, actor)
+
+    if len(result["items"]) != 1:
+        raise HTTPException(409, "Articulo no identificado.")
+
+    item = result["items"][0]
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT e.id,e.evidence_type,e.article,
+                       e.source_url,e.source_sha256,
+                       e.source_page,e.evidence_text,
+                       e.event_date,e.assessment_date,
+                       e.justification,e.created_at
+                FROM elcohe_normative_validation_evidence e
+                JOIN elcohe_normative_versions v
+                    ON v.id=e.version_id
+                JOIN elcohe_normative_documents d
+                    ON d.id=v.document_id
+                WHERE v.sha256=%s
+                  AND d.instrument_type=%s
+                  AND d.instrument_number=%s
+                  AND e.article=%s
+                ORDER BY e.id DESC
+                LIMIT 100
+            """, (
+                item["document_sha256"],
+                item["instrument_type"],
+                item["instrument_number"],
+                item["article"]
+            ))
+
+            keys = (
+                "id", "evidence_type", "article",
+                "source_url", "source_sha256",
+                "source_page", "evidence_text",
+                "event_date", "assessment_date",
+                "justification", "created_at"
+            )
+
+            return [
+                {
+                    **dict(zip(keys, row)),
+                    "evidence_status": "PENDING_VERIFICATION"
+                }
+                for row in cur.fetchall()
+            ]
