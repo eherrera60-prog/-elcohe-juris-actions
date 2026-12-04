@@ -122,3 +122,141 @@ def assess_normative_evidence(evidence, as_of=None):
             "vigencia ni aplicabilidad temporal."
         ),
     }
+
+
+QUALIFICATION_REQUIREMENTS = {
+    "OFFICIAL_AUTHENTICITY": {
+        "OFFICIAL_SOURCE",
+        "INSTRUMENT_IDENTITY",
+    },
+    "FORMAL_VALIDITY": {
+        "INSTRUMENT_IDENTITY",
+        "PROMULGATION",
+        "OFFICIAL_PUBLICATION",
+        "ENTRY_INTO_FORCE",
+    },
+    "TEMPORAL_APPLICABILITY": {
+        "OFFICIAL_SOURCE",
+        "INSTRUMENT_IDENTITY",
+        "PROMULGATION",
+        "OFFICIAL_PUBLICATION",
+        "ENTRY_INTO_FORCE",
+        "TEMPORAL_APPLICABILITY",
+    },
+}
+
+
+def prepare_legal_qualification(evidence, as_of=None):
+    assessment = assess_normative_evidence(
+        evidence, as_of
+    )
+
+    reference_date = date.fromisoformat(
+        assessment["assessment_date"]
+    )
+
+    reviewed = {}
+    seen = set()
+
+    for item in evidence:
+        evidence_id = item.get("evidence_id")
+
+        if type(evidence_id) is not int or evidence_id < 1:
+            raise ValueError("INVALID_EVIDENCE_ID")
+
+        if evidence_id in seen:
+            raise ValueError("DUPLICATE_EVIDENCE_ID")
+
+        seen.add(evidence_id)
+
+        if item.get("evidence_status") != (
+            "INDEPENDENT_EVIDENCE_REVIEWED"
+        ):
+            continue
+
+        kind = item.get("evidence_type")
+
+        if kind not in EVIDENCE_TYPES:
+            continue
+
+        if kind in {
+            "PROMULGATION",
+            "OFFICIAL_PUBLICATION",
+            "ENTRY_INTO_FORCE",
+            "TEMPORAL_APPLICABILITY"
+        }:
+            try:
+                event = date.fromisoformat(
+                    item.get("event_date")
+                )
+            except (TypeError, ValueError):
+                continue
+
+            if event > reference_date:
+                continue
+
+            if (
+                kind == "TEMPORAL_APPLICABILITY"
+                and event != reference_date
+            ):
+                continue
+
+        reviewed.setdefault(kind, []).append(
+            evidence_id
+        )
+
+    dimensions = {}
+
+    for dimension, required in (
+        QUALIFICATION_REQUIREMENTS.items()
+    ):
+        missing = sorted(
+            required.difference(reviewed)
+        )
+
+        supporting = sorted(
+            evidence_id
+            for kind in required
+            for evidence_id in reviewed.get(kind, [])
+        )
+
+        dimensions[dimension] = {
+            "status": (
+                "INSUFFICIENT_REVIEWED_EVIDENCE"
+                if missing else
+                "READY_FOR_REASONED_LEGAL_REVIEW"
+            ),
+            "supporting_evidence_ids": supporting,
+            "missing_reviewed_categories": missing,
+            "legal_conclusion_verified": False,
+        }
+
+    temporal_alerts = [
+        item for item in assessment["temporal_indicators"]
+        if item["evidence_type"] in {
+            "AMENDMENT",
+            "REPEAL",
+            "TRANSITIONAL_PROVISION"
+        }
+    ]
+
+    return {
+        "status": "LEGAL_QUALIFICATION_PREPARED",
+        "reference_date": reference_date.isoformat(),
+        "dimensions": dimensions,
+        "temporal_alerts": temporal_alerts,
+        "reasoned_decision_required": True,
+        "independent_confirmation_required": True,
+        "temporal_search_complete": False,
+        "official_source_verified": False,
+        "instrument_identity_verified": False,
+        "vigency_verified": False,
+        "temporal_applicability_verified": False,
+        "review_required": True,
+        "notice": (
+            "La suficiencia de categorias documentales "
+            "no equivale a suficiencia juridica. "
+            "Se requiere una decision motivada y "
+            "comprobacion independiente."
+        ),
+    }

@@ -594,7 +594,10 @@ def retrieve_normative_evidence(query, actor):
         )
 
 
-    from normative_assessment_165 import assess_normative_evidence
+    from normative_assessment_165 import (
+        assess_normative_evidence,
+        prepare_legal_qualification,
+    )
 
     for item in response.get("items", []):
         evidence = read_validation_context(
@@ -602,6 +605,14 @@ def retrieve_normative_evidence(query, actor):
         )
         item["normative_assessment"] = (
             assess_normative_evidence(evidence)
+        )
+        item["legal_qualification"] = (
+            prepare_legal_qualification(evidence)
+        )
+        item["reviewed_legal_decisions"] = (
+            read_legal_decision_context(
+                version_id,item["article"]
+            )
         )
 
     return response
@@ -1442,3 +1453,650 @@ def read_validation_context(version_id, article):
                 rows.append(item)
 
             return rows
+
+
+SCHEMA += "\nCREATE TABLE IF NOT EXISTS elcohe_normative_legal_decisions (\n    id BIGSERIAL PRIMARY KEY,\n    version_id BIGINT NOT NULL\n        REFERENCES elcohe_normative_versions(id),\n    article TEXT NOT NULL,\n    dimension TEXT NOT NULL CHECK (\n        dimension IN (\n            'OFFICIAL_AUTHENTICITY',\n            'INSTRUMENT_IDENTITY',\n            'FORMAL_VALIDITY',\n            'VIGENCY',\n            'TEMPORAL_APPLICABILITY'\n        )\n    ),\n    conclusion TEXT NOT NULL CHECK (\n        conclusion IN (\n            'SUPPORTED',\n            'NOT_SUPPORTED',\n            'UNDETERMINED'\n        )\n    ),\n    reference_date DATE NOT NULL,\n    motivation TEXT NOT NULL CHECK (\n        LENGTH(TRIM(motivation)) >= 30\n    ),\n    research_scope TEXT NOT NULL CHECK (\n        LENGTH(TRIM(research_scope)) >= 20\n    ),\n    author TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS elcohe_normative_decision_evidence (\n    decision_id BIGINT NOT NULL\n        REFERENCES elcohe_normative_legal_decisions(id),\n    evidence_id BIGINT NOT NULL\n        REFERENCES elcohe_normative_validation_evidence(id),\n    PRIMARY KEY(decision_id,evidence_id)\n);\n\nCREATE TABLE IF NOT EXISTS elcohe_normative_decision_reviews (\n    decision_id BIGINT PRIMARY KEY\n        REFERENCES elcohe_normative_legal_decisions(id),\n    reviewer TEXT NOT NULL,\n    motivation TEXT NOT NULL CHECK (\n        LENGTH(TRIM(motivation)) >= 30\n    ),\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE TABLE IF NOT EXISTS elcohe_normative_decision_revocations (\n    decision_id BIGINT PRIMARY KEY\n        REFERENCES elcohe_normative_legal_decisions(id),\n    actor TEXT NOT NULL,\n    motivation TEXT NOT NULL CHECK (\n        LENGTH(TRIM(motivation)) >= 30\n    ),\n    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n\nCREATE INDEX IF NOT EXISTS elcohe_normative_decision_lookup\nON elcohe_normative_legal_decisions\n(version_id,article,dimension,reference_date);\n"
+
+
+LEGAL_DECISION_DIMENSIONS = {
+    "OFFICIAL_AUTHENTICITY",
+    "INSTRUMENT_IDENTITY",
+    "FORMAL_VALIDITY",
+    "VIGENCY",
+    "TEMPORAL_APPLICABILITY",
+}
+
+LEGAL_DECISION_REQUIREMENTS = {
+    "OFFICIAL_AUTHENTICITY": {
+        "OFFICIAL_SOURCE", "INSTRUMENT_IDENTITY"
+    },
+    "INSTRUMENT_IDENTITY": {
+        "INSTRUMENT_IDENTITY"
+    },
+    "FORMAL_VALIDITY": {
+        "INSTRUMENT_IDENTITY", "PROMULGATION",
+        "OFFICIAL_PUBLICATION", "ENTRY_INTO_FORCE"
+    },
+    "VIGENCY": {
+        "OFFICIAL_SOURCE", "INSTRUMENT_IDENTITY",
+        "PROMULGATION", "OFFICIAL_PUBLICATION",
+        "ENTRY_INTO_FORCE", "TEMPORAL_APPLICABILITY"
+    },
+    "TEMPORAL_APPLICABILITY": {
+        "OFFICIAL_SOURCE", "INSTRUMENT_IDENTITY",
+        "PROMULGATION", "OFFICIAL_PUBLICATION",
+        "ENTRY_INTO_FORCE", "TEMPORAL_APPLICABILITY"
+    },
+}
+
+
+def legal_decision_text(value, minimum, maximum=12000):
+    if not isinstance(value, str):
+        raise HTTPException(422, "Texto juridico invalido.")
+    value = value.strip()
+    if not minimum <= len(value) <= maximum:
+        raise HTTPException(422, "Motivacion o alcance insuficiente.")
+    return value
+
+
+def lock_legal_decision_version(cur, version_id):
+    cur.execute(
+        """
+        SELECT d.id,d.active,d.visibility
+        FROM elcohe_normative_versions v
+        JOIN elcohe_normative_documents d
+          ON d.id=v.document_id
+        WHERE v.id=%s
+        FOR UPDATE OF d
+        """,
+        (version_id,)
+    )
+    row = cur.fetchone()
+
+    if not row:
+        raise HTTPException(404, "Version inexistente.")
+
+    if not row[1]:
+        raise HTTPException(409, "Instrumento inactivo.")
+
+    cur.execute(
+        """
+        SELECT id FROM elcohe_normative_versions
+        WHERE document_id=%s
+        ORDER BY version DESC LIMIT 1
+        """,
+        (row[0],)
+    )
+
+    if cur.fetchone()[0] != version_id:
+        raise HTTPException(409, "Version desactualizada.")
+
+    return row[2]
+
+
+def validate_decision_evidence(
+    cur, version_id, article, evidence_ids,
+    dimension, conclusion, reference_date
+):
+    if not isinstance(evidence_ids, list):
+        raise HTTPException(422, "Evidencias invalidas.")
+
+    if not 1 <= len(evidence_ids) <= 100:
+        raise HTTPException(422, "Cantidad de evidencias invalida.")
+
+    if any(
+        type(i) is not int or i < 1
+        for i in evidence_ids
+    ):
+        raise HTTPException(422, "Identificador invalido.")
+
+    if len(set(evidence_ids)) != len(evidence_ids):
+        raise HTTPException(422, "Evidencias duplicadas.")
+
+    cur.execute(
+        """
+        SELECT id FROM elcohe_normative_validation_evidence
+        WHERE id=ANY(%s)
+        ORDER BY id FOR UPDATE
+        """,
+        (evidence_ids,)
+    )
+
+    if len(cur.fetchall()) != len(evidence_ids):
+        raise HTTPException(404, "Evidencia inexistente.")
+
+    cur.execute(
+        """
+        SELECT e.id,e.evidence_type,e.event_date
+        FROM elcohe_normative_validation_evidence e
+        JOIN elcohe_normative_validation_verifications f
+          ON f.evidence_id=e.id AND f.verifier<>e.actor
+        LEFT JOIN elcohe_normative_validation_revocations r
+          ON r.evidence_id=e.id
+        WHERE e.id=ANY(%s)
+          AND e.version_id=%s
+          AND (e.article=%s OR e.article IS NULL)
+          AND r.evidence_id IS NULL
+        """,
+        (evidence_ids,version_id,article)
+    )
+
+    rows = cur.fetchall()
+
+    if len(rows) != len(evidence_ids):
+        raise HTTPException(
+            409, "Evidencia incompatible, pendiente o revocada."
+        )
+
+    if conclusion == "SUPPORTED":
+        categories = set()
+
+        for _, kind, event in rows:
+            if kind in {
+                "PROMULGATION",
+                "OFFICIAL_PUBLICATION",
+                "ENTRY_INTO_FORCE",
+                "TEMPORAL_APPLICABILITY"
+            }:
+                if event is None or event > reference_date:
+                    continue
+
+                if (
+                    kind == "TEMPORAL_APPLICABILITY"
+                    and event != reference_date
+                ):
+                    continue
+
+            categories.add(kind)
+
+        missing = LEGAL_DECISION_REQUIREMENTS[
+            dimension
+        ].difference(categories)
+
+        if missing:
+            raise HTTPException(
+                409,
+                "Evidencias requeridas: " +
+                ", ".join(sorted(missing))
+            )
+
+
+def record_legal_decision(
+    query, expected_sha, dimension, conclusion,
+    reference_date, evidence_ids, motivation,
+    research_scope, actor
+):
+    from datetime import date
+
+    require_manager(actor)
+
+    if dimension not in LEGAL_DECISION_DIMENSIONS:
+        raise HTTPException(422, "Dimension invalida.")
+
+    if conclusion not in {
+        "SUPPORTED", "NOT_SUPPORTED", "UNDETERMINED"
+    }:
+        raise HTTPException(422, "Conclusion invalida.")
+
+    try:
+        reference_date = date.fromisoformat(reference_date)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "Fecha invalida.")
+
+    motivation = legal_decision_text(motivation,30)
+    research_scope = legal_decision_text(research_scope,20)
+
+    result = retrieve_normative_evidence(query,actor)
+    items = result.get("items",[])
+
+    if len(items) != 1 or result.get("status") not in {
+        "ARTICLE_CANDIDATE",
+        "ARTICLE_TEXT_REVIEWED",
+        "ARTICLE_TEXT_VERIFIED"
+    }:
+        raise HTTPException(409, "Referencia normativa ambigua.")
+
+    item = items[0]
+
+    if item["document_sha256"] != expected_sha:
+        raise HTTPException(409, "Huella documental incompatible.")
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT v.id
+                FROM elcohe_normative_versions v
+                JOIN elcohe_normative_documents d
+                  ON d.id=v.document_id
+                WHERE v.sha256=%s
+                  AND d.instrument_type=%s
+                  AND d.instrument_number=%s
+                """,
+                (
+                    expected_sha,
+                    item["instrument_type"],
+                    item["instrument_number"]
+                )
+            )
+
+            row = cur.fetchone()
+
+            if not row:
+                raise HTTPException(404, "Version inexistente.")
+
+            version_id = row[0]
+            lock_legal_decision_version(cur,version_id)
+
+            validate_decision_evidence(
+                cur,version_id,item["article"],
+                evidence_ids,dimension,conclusion,
+                reference_date
+            )
+
+            cur.execute(
+                """
+                INSERT INTO elcohe_normative_legal_decisions
+                (version_id,article,dimension,conclusion,
+                 reference_date,motivation,research_scope,author)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                RETURNING id
+                """,
+                (
+                    version_id,item["article"],dimension,
+                    conclusion,reference_date,motivation,
+                    research_scope,actor["sub"]
+                )
+            )
+
+            decision_id = cur.fetchone()[0]
+
+            cur.executemany(
+                """
+                INSERT INTO elcohe_normative_decision_evidence
+                (decision_id,evidence_id) VALUES (%s,%s)
+                """,
+                [(decision_id,i) for i in evidence_ids]
+            )
+
+            cur.execute(
+                """
+                INSERT INTO elcohe_normative_audit
+                (actor,action,version_id)
+                VALUES (%s,%s,%s)
+                """,
+                (
+                    actor["sub"],
+                    "LEGAL_DECISION_RECORDED",
+                    version_id
+                )
+            )
+
+    return {
+        "status": "LEGAL_DECISION_PENDING_REVIEW",
+        "decision_id": decision_id,
+        "vigency_verified": False,
+        "review_required": True
+    }
+
+
+def control_legal_decision(
+    decision_id, operation, motivation, actor
+):
+    if operation == "revoke":
+        require_manager(actor)
+    elif operation == "verify":
+        if not can_verify_normative(actor):
+            raise HTTPException(403, "Revisor no autorizado.")
+    else:
+        raise HTTPException(422, "Operacion invalida.")
+
+    if type(decision_id) is not int or decision_id < 1:
+        raise HTTPException(422, "Identificador invalido.")
+
+    motivation = legal_decision_text(motivation,30)
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT version_id,article,dimension,
+                       conclusion,reference_date,author
+                FROM elcohe_normative_legal_decisions
+                WHERE id=%s FOR UPDATE
+                """,
+                (decision_id,)
+            )
+
+            row = cur.fetchone()
+
+            if not row:
+                raise HTTPException(404, "Decision inexistente.")
+
+            version_id,article,dimension,conclusion,ref,author = row
+
+            if operation == "verify":
+                visibility = lock_legal_decision_version(
+                    cur,version_id
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT d.visibility
+                    FROM elcohe_normative_versions v
+                    JOIN elcohe_normative_documents d
+                      ON d.id=v.document_id
+                    WHERE v.id=%s
+                    """,
+                    (version_id,)
+                )
+                visibility = cur.fetchone()[0]
+
+            if (
+                visibility != "GENERAL"
+                and actor.get("role") != "admin"
+                and not actor.get("knowledge_read_restricted")
+            ):
+                raise HTTPException(403, "Acceso restringido.")
+
+            cur.execute(
+                """
+                SELECT 1 FROM elcohe_normative_decision_revocations
+                WHERE decision_id=%s
+                """,
+                (decision_id,)
+            )
+
+            if cur.fetchone():
+                raise HTTPException(409, "Decision revocada.")
+
+            if operation == "verify":
+                require_independent_reviewer(actor,author)
+
+                cur.execute(
+                    """
+                    SELECT 1 FROM elcohe_normative_decision_reviews
+                    WHERE decision_id=%s
+                    """,
+                    (decision_id,)
+                )
+
+                if cur.fetchone():
+                    raise HTTPException(409, "Decision ya revisada.")
+
+                cur.execute(
+                    """
+                    SELECT evidence_id
+                    FROM elcohe_normative_decision_evidence
+                    WHERE decision_id=%s
+                    ORDER BY evidence_id
+                    """,
+                    (decision_id,)
+                )
+
+                evidence_ids = [
+                    r[0] for r in cur.fetchall()
+                ]
+
+                validate_decision_evidence(
+                    cur,version_id,article,evidence_ids,
+                    dimension,conclusion,ref
+                )
+
+                cur.execute(
+                    """
+                    INSERT INTO elcohe_normative_decision_reviews
+                    (decision_id,reviewer,motivation)
+                    VALUES (%s,%s,%s)
+                    """,
+                    (decision_id,actor["sub"],motivation)
+                )
+
+                status = "LEGAL_DECISION_INDEPENDENTLY_REVIEWED"
+
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO elcohe_normative_decision_revocations
+                    (decision_id,actor,motivation)
+                    VALUES (%s,%s,%s)
+                    """,
+                    (decision_id,actor["sub"],motivation)
+                )
+
+                status = "LEGAL_DECISION_REVOKED"
+
+            cur.execute(
+                """
+                INSERT INTO elcohe_normative_audit
+                (actor,action,version_id)
+                VALUES (%s,%s,%s)
+                """,
+                (actor["sub"],status,version_id)
+            )
+
+    return {
+        "status": status,
+        "decision_id": decision_id,
+        "vigency_verified": False,
+        "review_required": True
+    }
+
+
+def read_legal_decision_context(version_id,article):
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT d.id,d.dimension,d.conclusion,
+                       d.reference_date,d.motivation,
+                       d.research_scope,d.created_at,
+                       f.created_at,f.motivation,
+                       ARRAY(
+                           SELECT de.evidence_id
+                           FROM elcohe_normative_decision_evidence de
+                           WHERE de.decision_id=d.id
+                           ORDER BY de.evidence_id
+                       )
+                FROM elcohe_normative_legal_decisions d
+                JOIN elcohe_normative_decision_reviews f
+                  ON f.decision_id=d.id AND f.reviewer<>d.author
+                JOIN elcohe_normative_versions v
+                  ON v.id=d.version_id
+                JOIN elcohe_normative_documents n
+                  ON n.id=v.document_id
+                LEFT JOIN elcohe_normative_decision_revocations r
+                  ON r.decision_id=d.id
+                WHERE d.version_id=%s AND d.article=%s
+                  AND n.active
+                  AND v.version=(
+                      SELECT MAX(v2.version)
+                      FROM elcohe_normative_versions v2
+                      WHERE v2.document_id=n.id
+                  )
+                  AND r.decision_id IS NULL
+                  AND EXISTS (
+                      SELECT 1
+                      FROM elcohe_normative_decision_evidence de
+                      WHERE de.decision_id=d.id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM elcohe_normative_decision_evidence de
+                      JOIN elcohe_normative_validation_evidence e
+                        ON e.id=de.evidence_id
+                      LEFT JOIN elcohe_normative_validation_revocations er
+                        ON er.evidence_id=e.id
+                      LEFT JOIN elcohe_normative_validation_verifications ef
+                        ON ef.evidence_id=e.id
+                       AND ef.verifier<>e.actor
+                      WHERE de.decision_id=d.id
+                        AND (
+                            er.evidence_id IS NOT NULL
+                            OR ef.evidence_id IS NULL
+                            OR e.version_id<>d.version_id
+                            OR (
+                                e.article IS NOT NULL
+                                AND e.article<>d.article
+                            )
+                        )
+                  )
+                ORDER BY d.id DESC LIMIT 100
+                """,
+                (version_id,article)
+            )
+
+            rows = cur.fetchall()
+
+    return [
+        {
+            "decision_id": r[0],
+            "dimension": r[1],
+            "conclusion": r[2],
+            "reference_date": r[3].isoformat(),
+            "motivation": r[4],
+            "research_scope": r[5],
+            "created_at": r[6].isoformat(),
+            "reviewed_at": r[7].isoformat(),
+            "review_motivation": r[8],
+            "supporting_evidence_ids": r[9],
+            "status": "INDEPENDENTLY_REVIEWED_LEGAL_DECISION",
+            "automatic_certification": False
+        }
+        for r in rows
+    ]
+
+
+def legal_decision_history(query, actor):
+    if (
+        actor.get("role") != "admin"
+        and not can_verify_normative(actor)
+    ):
+        raise HTTPException(403, "Acceso no autorizado.")
+
+    result = retrieve_normative_evidence(query, actor)
+    items = result.get("items", [])
+
+    if len(items) != 1 or result.get("status") not in {
+        "ARTICLE_CANDIDATE",
+        "ARTICLE_TEXT_REVIEWED",
+        "ARTICLE_TEXT_VERIFIED"
+    }:
+        raise HTTPException(409, "Referencia normativa ambigua.")
+
+    item = items[0]
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT d.id,d.dimension,d.conclusion,
+                       d.reference_date,d.motivation,
+                       d.research_scope,d.created_at,
+                       f.created_at,f.motivation,
+                       r.created_at,r.motivation,
+                       d.author=%s,
+                       ARRAY(
+                           SELECT de.evidence_id
+                           FROM elcohe_normative_decision_evidence de
+                           WHERE de.decision_id=d.id
+                           ORDER BY de.evidence_id
+                       ),
+                       EXISTS (
+                           SELECT 1
+                           FROM elcohe_normative_decision_evidence de
+                           JOIN elcohe_normative_validation_evidence e
+                             ON e.id=de.evidence_id
+                           LEFT JOIN elcohe_normative_validation_revocations er
+                             ON er.evidence_id=e.id
+                           LEFT JOIN elcohe_normative_validation_verifications ef
+                             ON ef.evidence_id=e.id
+                            AND ef.verifier<>e.actor
+                           WHERE de.decision_id=d.id
+                             AND (
+                                 er.evidence_id IS NOT NULL
+                                 OR ef.evidence_id IS NULL
+                                 OR e.version_id<>d.version_id
+                                 OR (
+                                     e.article IS NOT NULL
+                                     AND e.article<>d.article
+                                 )
+                             )
+                       ),
+                       v.version,v.sha256,
+                       f.reviewer=d.author
+                FROM elcohe_normative_legal_decisions d
+                JOIN elcohe_normative_versions v
+                  ON v.id=d.version_id
+                JOIN elcohe_normative_documents n
+                  ON n.id=v.document_id
+                LEFT JOIN elcohe_normative_decision_reviews f
+                  ON f.decision_id=d.id
+                LEFT JOIN elcohe_normative_decision_revocations r
+                  ON r.decision_id=d.id
+                WHERE n.instrument_type=%s
+                  AND n.instrument_number=%s
+                  AND n.active
+                  AND (
+                      n.visibility='GENERAL' OR %s
+                  )
+                  AND d.article=%s
+                ORDER BY d.id DESC LIMIT 100
+                """,
+                (
+                    actor["sub"],
+                    item["instrument_type"],
+                    item["instrument_number"],
+                    actor.get("role") == "admin"
+                    or bool(actor.get("knowledge_read_restricted")),
+                    item["article"]
+                )
+            )
+
+            rows = cur.fetchall()
+
+    output = []
+
+    for row in rows:
+        obsolete = row[15] != item["document_sha256"]
+
+        if row[9]:
+            status = "LEGAL_DECISION_REVOKED"
+        elif obsolete:
+            status = "SUPERSEDED_DOCUMENT_VERSION"
+        elif row[13] or not row[12] or row[16]:
+            status = "SUPPORTING_EVIDENCE_INVALID"
+        elif row[7]:
+            status = "INDEPENDENTLY_REVIEWED_LEGAL_DECISION"
+        else:
+            status = "LEGAL_DECISION_PENDING_REVIEW"
+
+        output.append({
+            "decision_id": row[0],
+            "dimension": row[1],
+            "conclusion": row[2],
+            "reference_date": row[3].isoformat(),
+            "motivation": row[4],
+            "research_scope": row[5],
+            "created_at": row[6].isoformat(),
+            "reviewed_at": row[7].isoformat() if row[7] else None,
+            "review_motivation": row[8],
+            "revoked_at": row[9].isoformat() if row[9] else None,
+            "revocation_motivation": row[10],
+            "own_decision": row[11],
+            "supporting_evidence_ids": row[12],
+            "version": row[14],
+            "document_sha256": row[15],
+            "status": status,
+            "automatic_certification": False
+        })
+
+    return output

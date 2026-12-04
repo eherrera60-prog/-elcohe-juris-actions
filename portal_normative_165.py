@@ -201,6 +201,153 @@ async def normative_search(request: Request):
     )
 
 
+
+    if data.get("operation") == "decision_record":
+        require_manager(actor)
+
+        if data.get("confirmed") != "yes":
+            raise HTTPException(422, "Confirmación requerida.")
+
+        try:
+            raw_ids = data.get("evidence_ids", "")
+            if len(raw_ids) > 2000:
+                raise ValueError()
+            evidence_ids = [
+                int(value.strip())
+                for value in raw_ids.split(",")
+            ]
+        except ValueError:
+            raise HTTPException(422, "Identificadores inválidos.")
+
+        result = await run_in_threadpool(
+            registry.record_legal_decision,
+            query,
+            data.get("document_sha256", ""),
+            data.get("dimension", ""),
+            data.get("conclusion", ""),
+            data.get("reference_date", ""),
+            evidence_ids,
+            data.get("motivation", ""),
+            data.get("research_scope", ""),
+            actor
+        )
+
+        return render(
+            "<h2>Decisión jurídica registrada</h2>"
+            f"<p>Identificador: {result['decision_id']}</p>"
+            "<p>Pendiente de revisión independiente.</p>"
+            "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
+    if data.get("operation") in {
+        "decision_verify", "decision_revoke"
+    }:
+        if data.get("confirmed") != "yes":
+            raise HTTPException(422, "Confirmación requerida.")
+
+        try:
+            decision_id = int(data.get("decision_id", ""))
+        except ValueError:
+            raise HTTPException(422, "Decisión inválida.")
+
+        result = await run_in_threadpool(
+            registry.control_legal_decision,
+            decision_id,
+            "verify" if data["operation"] == "decision_verify"
+            else "revoke",
+            data.get("motivation", ""),
+            actor
+        )
+
+        return render(
+            "<h2>Control de decisión jurídica</h2>"
+            f"<p>{escape(result['status'])}</p>"
+            "<p>Actuación registrada en el historial.</p>"
+            "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
+    if data.get("operation") == "decision_history":
+        rows = await run_in_threadpool(
+            registry.legal_decision_history,
+            query, actor
+        )
+
+        body = "<h2>Historial de decisiones jurídicas</h2>"
+
+        if not rows:
+            body += "<p>No existen decisiones registradas.</p>"
+
+        labels = {
+            "decision_id": "Identificador",
+            "dimension": "Determinación jurídica",
+            "conclusion": "Conclusión",
+            "reference_date": "Fecha de referencia",
+            "motivation": "Motivación jurídica",
+            "research_scope": "Alcance de la investigación",
+            "created_at": "Fecha de registro",
+            "reviewed_at": "Fecha de revisión",
+            "review_motivation": "Motivación del revisor",
+            "revoked_at": "Fecha de revocación",
+            "revocation_motivation": "Motivo de revocación",
+            "supporting_evidence_ids": "Evidencias determinantes",
+            "version": "Versión documental",
+            "document_sha256": "Huella documental",
+            "status": "Estado"
+        }
+
+        for row in rows:
+            body += "<section>"
+
+            for key, label in labels.items():
+                value = row.get(key)
+                if value is not None:
+                    body += (
+                        f"<p>{escape(label)}</p>"
+                        f"<pre>{escape(str(value))}</pre>"
+                    )
+
+            actions = []
+
+            if (
+                registry.can_verify_normative(actor)
+                and not row["own_decision"]
+                and row["status"] ==
+                    "LEGAL_DECISION_PENDING_REVIEW"
+            ):
+                actions.append((
+                    "decision_verify",
+                    "Registrar revisión independiente"
+                ))
+
+            if (
+                actor["role"] == "admin"
+                and not row["revoked_at"]
+            ):
+                actions.append((
+                    "decision_revoke", "Revocar decisión"
+                ))
+
+            for operation, label in actions:
+                body += (
+                    "<form method='post'>"
+                    + hidden(session["csrf"], operation)
+                    + f"<input type='hidden' name='decision_id' "
+                    f"value='{row['decision_id']}'>"
+                    "<label>Motivación jurídica</label>"
+                    "<textarea name='motivation' required "
+                    "minlength='30' maxlength='12000'></textarea>"
+                    "<label><input type='checkbox' "
+                    "name='confirmed' value='yes' required>"
+                    " Confirmo esta actuación.</label>"
+                    f"<button>{label}</button></form>"
+                )
+
+            body += "</section>"
+
+        return render(
+            body + "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
     if data.get("operation") in {
         "validation_verify", "validation_revoke"
     }:
@@ -650,6 +797,75 @@ async def normative_search(request: Request):
             "<button>Consultar evidencias normativas</button>"
             "</form>"
         )
+
+
+    if len(result["items"]) == 1 and (
+        actor["role"] == "admin"
+        or registry.can_verify_normative(actor)
+    ):
+        item = result["items"][0]
+
+        body += (
+            "<section><h2>Decisiones jurídicas motivadas</h2>"
+            "<p>Las conclusiones requieren motivación, evidencias "
+            "determinantes y revisión independiente.</p>"
+            "<form method='post'>"
+            + hidden(session["csrf"], "decision_history")
+            + f"<input type='hidden' name='query' "
+            f"value='{escape(query)}'>"
+            "<button>Consultar decisiones jurídicas</button>"
+            "</form>"
+        )
+
+        if actor["role"] == "admin" and result["status"] in {
+            "ARTICLE_CANDIDATE",
+            "ARTICLE_TEXT_REVIEWED",
+            "ARTICLE_TEXT_VERIFIED"
+        }:
+            body += (
+                "<form method='post'>"
+                + hidden(session["csrf"], "decision_record")
+                + f"<input type='hidden' name='query' "
+                f"value='{escape(query)}'>"
+                f"<input type='hidden' name='document_sha256' "
+                f"value='{escape(item['document_sha256'])}'>"
+                "<label>Determinación jurídica</label>"
+                "<select name='dimension' required>"
+                "<option value='OFFICIAL_AUTHENTICITY'>"
+                "Autenticidad oficial</option>"
+                "<option value='INSTRUMENT_IDENTITY'>"
+                "Identidad normativa</option>"
+                "<option value='FORMAL_VALIDITY'>"
+                "Validez formal</option>"
+                "<option value='VIGENCY'>Vigencia</option>"
+                "<option value='TEMPORAL_APPLICABILITY'>"
+                "Aplicabilidad temporal</option>"
+                "</select>"
+                "<label>Conclusión jurídica</label>"
+                "<select name='conclusion' required>"
+                "<option value='UNDETERMINED'>Indeterminada</option>"
+                "<option value='SUPPORTED'>Sustentada</option>"
+                "<option value='NOT_SUPPORTED'>No sustentada</option>"
+                "</select>"
+                "<label>Fecha de referencia</label>"
+                "<input type='date' name='reference_date' required>"
+                "<label>Identificadores de evidencias revisadas</label>"
+                "<input name='evidence_ids' required maxlength='2000' "
+                "placeholder='1,2,3'>"
+                "<label>Motivación jurídica</label>"
+                "<textarea name='motivation' required "
+                "minlength='30' maxlength='12000'></textarea>"
+                "<label>Alcance y límites de la investigación</label>"
+                "<textarea name='research_scope' required "
+                "minlength='20' maxlength='12000'></textarea>"
+                "<label><input type='checkbox' name='confirmed' "
+                "value='yes' required> Confirmo el registro "
+                "de esta decisión para revisión independiente.</label>"
+                "<button>Registrar decisión jurídica</button>"
+                "</form>"
+            )
+
+        body += "</section>"
 
     return render(
         body + "<a href='/portal/normative'>Nueva consulta</a>"
