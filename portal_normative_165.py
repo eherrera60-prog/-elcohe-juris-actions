@@ -193,6 +193,42 @@ async def normative_search(request: Request):
 
     query = data.get("query", "").strip()
 
+    from auth_access import knowledge_reader_subjects
+
+    actor["knowledge_read_restricted"] = (
+        actor["role"] == "admin"
+        or actor["sub"] in knowledge_reader_subjects()
+    )
+
+
+    if data.get("operation") in {
+        "validation_verify", "validation_revoke"
+    }:
+        if data.get("confirmed") != "yes":
+            raise HTTPException(422, "Confirmacion requerida.")
+
+        try:
+            evidence_id = int(data.get("evidence_id", ""))
+        except ValueError:
+            raise HTTPException(422, "Evidencia invalida.")
+
+        result = await run_in_threadpool(
+            registry.control_normative_validation_evidence,
+            evidence_id,
+            "verify" if data["operation"] == "validation_verify"
+            else "revoke",
+            data.get("justification", ""),
+            actor
+        )
+
+        return render(
+            "<h2>Control de evidencia normativa</h2>"
+            f"<p>Estado: {escape(result['status'])}</p>"
+            "<p>La revision no certifica automaticamente "
+            "autenticidad oficial ni vigencia.</p>"
+            "<a href='/portal/normative'>Nueva consulta</a>"
+        )
+
     if data.get("operation") == "official_compare":
         require_manager(actor)
 
@@ -252,7 +288,10 @@ async def normative_search(request: Request):
         )
 
     if data.get("operation") == "validation_history":
-        require_manager(actor)
+        if actor["role"] != "admin" and not (
+            registry.can_verify_normative(actor)
+        ):
+            raise HTTPException(403, "Acceso no autorizado.")
 
         rows = await run_in_threadpool(
             registry.list_normative_validation_evidence,
@@ -261,14 +300,71 @@ async def normative_search(request: Request):
 
         body = "<h2>Evidencias de autenticidad y vigencia</h2>"
 
+        if not rows:
+            body += (
+                "<p>No existen evidencias normativas "
+                "registradas para esta disposicion.</p>"
+            )
+
+        labels = {
+            "id": "Identificador",
+            "evidence_type": "Tipo de evidencia",
+            "article": "Articulo",
+            "source_url": "Fuente declarada",
+            "source_sha256": "Huella documental",
+            "source_page": "Pagina",
+            "evidence_text": "Texto documental",
+            "event_date": "Fecha del evento",
+            "assessment_date": "Fecha de evaluacion",
+            "justification": "Justificacion",
+            "created_at": "Fecha de registro",
+            "verified_at": "Fecha de revision independiente",
+            "revoked_at": "Fecha de revocacion",
+            "verification_reason": "Fundamento de revision",
+            "revocation_reason": "Motivo de revocacion",
+            "evidence_status": "Estado de la evidencia"
+        }
+
         for row in rows:
             body += "<section>"
 
             for key, value in row.items():
                 if value is not None:
                     body += (
-                        f"<p>{escape(key)}</p>"
+                        f"<p>{escape(labels.get(key, key))}</p>"
                         f"<pre>{escape(str(value))}</pre>"
+                    )
+
+            if not row.get("revoked_at"):
+                operations = []
+
+                if actor["role"] == "admin":
+                    operations.append((
+                        "validation_revoke", "Revocar evidencia"
+                    ))
+
+                if (
+                    registry.can_verify_normative(actor)
+                    and not row.get("verified_at")
+                ):
+                    operations.append((
+                        "validation_verify",
+                        "Registrar revision independiente"
+                    ))
+
+                for operation, label in operations:
+                    body += (
+                        "<form method='post'>"
+                        + hidden(session["csrf"], operation) +
+                        f"<input type='hidden' name='evidence_id' "
+                        f"value='{row['id']}'>"
+                        "<label>Fundamento de la actuacion</label>"
+                        "<textarea name='justification' required "
+                        "maxlength='4000'></textarea>"
+                        "<label><input type='checkbox' "
+                        "name='confirmed' value='yes' required>"
+                        " Confirmo esta actuacion.</label>"
+                        f"<button>{label}</button></form>"
                     )
 
             body += "</section>"
@@ -277,13 +373,6 @@ async def normative_search(request: Request):
             body + "<a href='/portal/normative'>Nueva consulta</a>"
         )
 
-
-    from auth_access import knowledge_reader_subjects
-
-    actor["knowledge_read_restricted"] = (
-        actor["role"] == "admin"
-        or actor["sub"] in knowledge_reader_subjects()
-    )
 
     if data.get("operation") in {"revoke", "verify"}:
         if data.get("confirmed") != "yes":
@@ -526,7 +615,11 @@ async def normative_search(request: Request):
             f"<input name='source_url' required maxlength='2000' "
             f"value='{escape(item['source_url'])}'>"
             "<label>SHA-256 de la evidencia</label>"
-            "<input name='source_sha256' required maxlength='64'>"
+            f"<input name='source_sha256' required maxlength='64' "
+            f"pattern='[0-9a-fA-F]{{64}}' "
+            f"value='{escape(item['document_sha256'])}'>"
+            "<small>Si utiliza otro documento, sustituya "
+            "esta huella por la de la evidencia correspondiente.</small>"
             "<label>Pagina</label>"
             "<input type='number' name='source_page' min='1' required>"
             "<label>Fecha del evento juridico</label>"
@@ -542,6 +635,20 @@ async def normative_search(request: Request):
             "pendiente de verificacion.</label>"
             "<button>Registrar evidencia normativa</button>"
             "</form></section>"
+        )
+
+
+    if (
+        actor["role"] != "admin"
+        and registry.can_verify_normative(actor)
+        and len(result["items"]) == 1
+    ):
+        body += (
+            "<form method='post'>"
+            + hidden(session["csrf"], "validation_history") +
+            f"<input type='hidden' name='query' value='{escape(query)}'>"
+            "<button>Consultar evidencias normativas</button>"
+            "</form>"
         )
 
     return render(

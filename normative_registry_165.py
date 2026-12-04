@@ -145,6 +145,26 @@ ON elcohe_normative_validation_evidence
 '''
 
 
+
+SCHEMA += '''
+CREATE TABLE IF NOT EXISTS
+elcohe_normative_validation_verifications (
+    evidence_id BIGINT PRIMARY KEY REFERENCES
+        elcohe_normative_validation_evidence(id),
+    verifier TEXT NOT NULL,
+    justification TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS
+elcohe_normative_validation_revocations (
+    evidence_id BIGINT PRIMARY KEY REFERENCES
+        elcohe_normative_validation_evidence(id),
+    actor TEXT NOT NULL,
+    justification TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+'''
+
 def init_schema(conn):
     with conn.cursor() as cur:
         for statement in SCHEMA.split(";"):
@@ -561,6 +581,18 @@ def retrieve_normative_evidence(query, actor):
                 response["status"] = "ARTICLE_TEXT_VERIFIED"
 
 
+
+    if len(response["items"]) == 1 and response["status"] in {
+        "ARTICLE_CANDIDATE",
+        "ARTICLE_TEXT_REVIEWED",
+        "ARTICLE_TEXT_VERIFIED"
+    }:
+        response["items"][0]["validation_evidence"] = (
+            read_validation_context(
+                version_id, reference["article"]
+            )
+        )
+
     return response
 
 
@@ -951,6 +983,9 @@ def validate_normative_evidence_payload(payload):
 
     sha = payload.get("source_sha256", "")
 
+    if isinstance(sha, str):
+        sha = sha.strip().lower()
+
     if not isinstance(sha, str) or not re.fullmatch(
         r"[a-f0-9]{64}", sha
     ):
@@ -1162,7 +1197,10 @@ async def compare_official_document(
 
 
 def list_normative_validation_evidence(query, actor):
-    require_manager(actor)
+    if not (
+        actor.get("role") == "admin" and actor.get("sub")
+    ) and not can_verify_normative(actor):
+        raise HTTPException(403, "Acceso no autorizado.")
 
     result = retrieve_normative_evidence(query, actor)
 
@@ -1180,8 +1218,16 @@ def list_normative_validation_evidence(query, actor):
                        e.source_url,e.source_sha256,
                        e.source_page,e.evidence_text,
                        e.event_date,e.assessment_date,
-                       e.justification,e.created_at
+                       e.justification,e.created_at,
+                       f.created_at,x.created_at,
+                       f.justification,x.justification
                 FROM elcohe_normative_validation_evidence e
+                LEFT JOIN
+                    elcohe_normative_validation_verifications f
+                    ON f.evidence_id=e.id AND f.verifier<>e.actor
+                LEFT JOIN
+                    elcohe_normative_validation_revocations x
+                    ON x.evidence_id=e.id
                 JOIN elcohe_normative_versions v
                     ON v.id=e.version_id
                 JOIN elcohe_normative_documents d
@@ -1204,13 +1250,184 @@ def list_normative_validation_evidence(query, actor):
                 "source_url", "source_sha256",
                 "source_page", "evidence_text",
                 "event_date", "assessment_date",
-                "justification", "created_at"
+                "justification", "created_at",
+                "verified_at", "revoked_at",
+                "verification_reason", "revocation_reason"
             )
 
             return [
                 {
                     **dict(zip(keys, row)),
-                    "evidence_status": "PENDING_VERIFICATION"
+                    "evidence_status": validation_evidence_status(
+                        bool(row[11]), bool(row[12])
+                    )
                 }
                 for row in cur.fetchall()
             ]
+
+
+def validation_evidence_status(verified, revoked):
+    if revoked:
+        return "EVIDENCE_REVOKED"
+    if verified:
+        return "INDEPENDENT_EVIDENCE_REVIEWED"
+    return "PENDING_VERIFICATION"
+
+
+def control_normative_validation_evidence(
+    evidence_id, operation, justification, actor
+):
+    if operation == "revoke":
+        require_manager(actor)
+    elif operation == "verify":
+        if not can_verify_normative(actor):
+            raise HTTPException(403, "Revisor no autorizado.")
+    else:
+        raise HTTPException(422, "Operacion invalida.")
+
+    if type(evidence_id) is not int or evidence_id < 1:
+        raise HTTPException(422, "Evidencia invalida.")
+
+    reason = review_justification(justification)
+
+    with connect_db() as conn:
+        init_schema(conn)
+
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT e.version_id,e.actor,
+                       d.visibility,d.active
+                FROM elcohe_normative_validation_evidence e
+                JOIN elcohe_normative_versions v
+                    ON v.id=e.version_id
+                JOIN elcohe_normative_documents d
+                    ON d.id=v.document_id
+                WHERE e.id=%s
+                FOR UPDATE OF e
+            """, (evidence_id,))
+
+            row = cur.fetchone()
+
+            if not row:
+                raise HTTPException(404, "Evidencia no localizada.")
+
+            version_id, author, visibility, active = row
+
+            if not active:
+                raise HTTPException(409, "Documento inactivo.")
+
+            if visibility != "GENERAL" and not (
+                actor["role"] == "admin"
+                or actor.get("knowledge_read_restricted") is True
+            ):
+                raise HTTPException(403, "Acceso restringido.")
+
+            cur.execute("""
+                SELECT 1
+                FROM elcohe_normative_validation_revocations
+                WHERE evidence_id=%s
+            """, (evidence_id,))
+
+            if cur.fetchone():
+                raise HTTPException(409, "Evidencia revocada.")
+
+            if operation == "verify":
+                require_independent_reviewer(actor, author)
+
+                cur.execute("""
+                    SELECT 1
+                    FROM elcohe_normative_validation_verifications
+                    WHERE evidence_id=%s
+                """, (evidence_id,))
+
+                if cur.fetchone():
+                    raise HTTPException(409, "Evidencia ya revisada.")
+
+                cur.execute("""
+                    INSERT INTO
+                    elcohe_normative_validation_verifications
+                    (evidence_id,verifier,justification)
+                    VALUES (%s,%s,%s)
+                """, (evidence_id, actor["sub"], reason))
+
+                status = "INDEPENDENT_EVIDENCE_REVIEWED"
+
+            else:
+                cur.execute("""
+                    INSERT INTO
+                    elcohe_normative_validation_revocations
+                    (evidence_id,actor,justification)
+                    VALUES (%s,%s,%s)
+                """, (evidence_id, actor["sub"], reason))
+
+                status = "EVIDENCE_REVOKED"
+
+            cur.execute("""
+                INSERT INTO elcohe_normative_audit
+                (actor,action,version_id)
+                VALUES (%s,%s,%s)
+            """, (actor["sub"], status, version_id))
+
+    return {
+        "status": status,
+        "evidence_id": evidence_id,
+        "official_source_verified": False,
+        "instrument_identity_verified": False,
+        "vigency_verified": False,
+        "review_required": True
+    }
+
+
+def read_validation_context(version_id, article):
+    with connect_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT e.id,e.evidence_type,e.source_url,
+                       e.source_sha256,e.source_page,
+                       LEFT(e.evidence_text,2000),
+                       e.event_date,e.assessment_date,
+                       f.created_at
+                FROM elcohe_normative_validation_evidence e
+                LEFT JOIN
+                    elcohe_normative_validation_verifications f
+                    ON f.evidence_id=e.id
+                    AND f.verifier<>e.actor
+                WHERE e.version_id=%s
+                  AND e.article=%s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM
+                      elcohe_normative_validation_revocations x
+                      WHERE x.evidence_id=e.id
+                  )
+                ORDER BY e.id DESC
+                LIMIT 20
+            """, (version_id, article))
+
+            keys = (
+                "evidence_id", "evidence_type", "source_url",
+                "source_sha256", "source_page", "evidence_excerpt",
+                "event_date", "assessment_date",
+                "independent_review_at"
+            )
+
+            rows = []
+
+            for row in cur.fetchall():
+                item = dict(zip(keys, row))
+
+                for key in (
+                    "event_date", "assessment_date",
+                    "independent_review_at"
+                ):
+                    if item[key] is not None:
+                        item[key] = item[key].isoformat()
+
+                item["evidence_status"] = validation_evidence_status(
+                    bool(row[-1]), False
+                )
+
+                item["legal_effect_verified"] = False
+                item["source_authenticity_verified"] = False
+                rows.append(item)
+
+            return rows
