@@ -144,6 +144,10 @@ def prepare_context(query, mode, actor, limit=6):
         query, actor, limit
     )
 
+    jurisprudence = retrieve_registered_jurisprudence(
+        query, actor, limit
+    )
+
     return {
         "status": "CONTEXT_PREPARED",
         "mode": selected,
@@ -165,7 +169,9 @@ def prepare_context(query, mode, actor, limit=6):
         "normative_evidence": safe_normative_evidence(
             query, actor
         ),
-        "jurisprudence_search_executed": False,
+        "jurisprudential_evidence": jurisprudence,
+        "jurisprudence_search_executed":
+            jurisprudence["registry_search_executed"],
         "ratio_decidendi_verified": False,
         "generation_executed": False,
         "review_required": True,
@@ -173,4 +179,451 @@ def prepare_context(query, mode, actor, limit=6):
             "Contexto preparado para un motor generativo. "
             "No constituye una respuesta jurídica definitiva."
         )
+    }
+
+
+def retrieve_registered_jurisprudence(query, actor, limit=6):
+    from registry import (
+        find_verified_decisions,
+        find_thematic_verified_decisions
+    )
+
+    require_actor(actor)
+
+    if not isinstance(query, str) or not 2 <= len(query.strip()) <= 500:
+        raise HTTPException(422, "Consulta jurisprudencial invalida.")
+
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise HTTPException(422, "Limite invalido.")
+
+    response = {
+        "status": "REGISTERED_JURISPRUDENCE_NOT_FOUND",
+        "original_legal_issue": query,
+        "retrieval_mode": "VERIFIED_DOCUMENT_REGISTRY",
+        "registry_search_executed": False,
+        "external_search_executed": False,
+        "search_exhaustive": False,
+        "items": [],
+        "legal_relevance_verified": False,
+        "ratio_decidendi_verified": False,
+        "review_required": True,
+        "generation_executed": False
+    }
+
+    try:
+        results = find_verified_decisions(
+            query.strip(), limit=min(limit, 6)
+        )
+        response["registry_search_executed"] = True
+
+        if not results:
+            results = find_thematic_verified_decisions(
+                query.strip(),limit=min(limit,6)
+            )
+            response["retrieval_mode"] = (
+                "THEMATIC_REGISTRY_CANDIDATES"
+            )
+
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+
+        response["status"] = "JURISPRUDENCE_STORAGE_UNAVAILABLE"
+        return response
+
+    seen = set()
+
+    for row in results:
+        if (
+            row.get("official_document_verified") is not True
+            or row.get("identity_status") != "VERIFIED_IDENTITY"
+            or row.get("document_bytes_persisted") is not True
+        ):
+            continue
+
+        digest = row.get("sha256")
+
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(c not in "0123456789abcdef" for c in digest)
+            or row.get("court") not in {"SCJ", "TC"}
+            or not row.get("decision_number")
+            or not row.get("source_url")
+        ):
+            continue
+
+        key = (
+            row.get("court"),
+            row.get("decision_number"),
+            digest
+        )
+
+        if key in seen:
+            continue
+
+        seen.add(key)
+
+        item = {
+            field: row.get(field)
+            for field in (
+                "id", "court", "decision_number",
+                "decision_date", "chamber", "case_number",
+                "source_url", "sha256", "legal_issue",
+                "verification_status"
+            )
+        }
+
+        item.update({
+            "official_document_verified": True,
+            "verification_basis": "PREVIOUSLY_VERIFIED_REGISTRY",
+            "identity_status": "VERIFIED_IDENTITY",
+            "document_bytes_persisted": True,
+            "current_document_reverified": False,
+            "legal_relevance_verified": False,
+            "ratio_decidendi_verified": False,
+            "foundations_extracted": False,
+            "original_legal_issue": query,
+            "review_required": True
+        })
+
+        response["items"].append(item)
+
+        if len(response["items"]) >= min(limit, 6):
+            break
+
+    if response["items"]:
+        response["status"] = "REGISTERED_JURISPRUDENCE_RECOVERED"
+
+    return response
+
+
+def enrich_registered_foundations(item, query):
+    from registry import get_verified_document
+    from app import extract_document_text
+    from juris_164 import (
+        FoundationExtractionRequest,
+        _foundation_payload
+    )
+    from urllib.parse import urlparse
+    import hashlib
+
+    result = dict(item)
+
+    try:
+        stored = get_verified_document(item["id"])
+
+        data = stored["document_bytes"]
+        digest = hashlib.sha256(data).hexdigest()
+
+        if (
+            digest != item["sha256"]
+            or stored["court"] != item["court"]
+            or stored["decision_number"] != item["decision_number"]
+            or stored["official_document_verified"] is not True
+        ):
+            raise HTTPException(422,"Identidad incompatible.")
+
+        result["current_document_reverified"] = True
+
+        doc = {
+            "data": data,
+            "content_type": "application/pdf",
+            "host": urlparse(stored["source_url"]).hostname,
+            "final_url": stored["source_url"],
+            "sha256": digest
+        }
+
+        req = FoundationExtractionRequest(
+            url=stored["source_url"],
+            expected_court=item["court"],
+            expected_number=item["decision_number"],
+            legal_issue=query if 3 <= len(query) <= 300 else None,
+            limit=4
+        )
+
+        payload = _foundation_payload(
+            req,doc,extract_document_text(doc)
+        )
+
+        result.update({
+            "current_document_reverified":
+                payload.get("official_document_verified") is True,
+            "document_recovered": True,
+            "foundation_evidence": payload,
+            "foundation_classification":
+                classify_integrated_foundations(payload),
+            "foundations_extracted": bool(
+                payload.get("foundations")
+            ),
+            "original_legal_issue": query,
+            "legal_relevance_verified": False,
+            "ratio_decidendi_verified": False,
+            "review_required": True
+        })
+
+    except HTTPException as exc:
+        result.update({
+            "foundation_recovery_status": "RECOVERY_FAILED",
+            "http_status": exc.status_code,
+            "foundations_extracted": False,
+            "current_document_reverified": False,
+            "official_document_verified": False,
+            "identity_status": "NOT_REVERIFIED"
+        })
+
+    return result
+
+
+async def search_external_jurisprudence(query,limit=3):
+    import asyncio
+    from app import _search_tc_candidates
+    from juris_164 import search_scj_candidates
+
+    async def bounded(court,operation):
+        try:
+            result = await asyncio.wait_for(
+                operation,timeout=18
+            )
+            return {
+                "court": court,
+                "status": result.get("status"),
+                "search_executed":
+                    result.get("search_executed") is True,
+                "effective_query":
+                    result.get("effective_query",query),
+                "original_legal_issue": query,
+                "results": result.get("results",[])[:limit]
+            }
+
+        except asyncio.TimeoutError:
+            return {
+                "court": court,
+                "status": "TIMEOUT",
+                "search_executed": False,
+                "results": []
+            }
+
+        except HTTPException as exc:
+            return {
+                "court": court,
+                "status": "SEARCH_FAILED",
+                "http_status": exc.status_code,
+                "search_executed": False,
+                "results": []
+            }
+
+    searches = await asyncio.gather(
+        bounded(
+            "TC",
+            _search_tc_candidates(
+                query,None,limit
+            )
+        ),
+        bounded(
+            "SCJ",
+            search_scj_candidates(
+                query,limit=limit
+            )
+        )
+    )
+
+    candidates = []
+    seen = set()
+
+    for search in searches:
+        for raw in search["results"]:
+            item = dict(raw)
+            key = (
+                search["court"],
+                item.get("decision_number"),
+                item.get("source_url")
+            )
+
+            if key in seen:
+                continue
+
+            seen.add(key)
+
+            item.update({
+                "court": search["court"],
+                "original_legal_issue": query,
+                "official_document_verified": False,
+                "identity_status": "NOT_VERIFIED",
+                "legal_relevance_verified": False,
+                "ratio_decidendi_verified": False,
+                "review_required": True
+            })
+
+            candidates.append(item)
+
+    return {
+        "status": "EXTERNAL_SEARCH_COMPLETED",
+        "searches": searches,
+        "candidates": candidates,
+        "external_search_attempted": True,
+        "external_search_executed": any(
+            s["search_executed"] for s in searches
+        ),
+        "search_exhaustive": False
+    }
+
+
+async def prepare_context_integrated(
+    query,mode,actor,limit=6
+):
+    import asyncio
+    from juris_164 import (
+        FoundationExtractionRequest,
+        extract_decision_passages
+    )
+
+    context = await asyncio.to_thread(
+        prepare_context,query,mode,actor,limit
+    )
+
+    evidence = context["jurisprudential_evidence"]
+
+    items = evidence["items"][:2]
+
+    enriched = await asyncio.gather(*[
+        asyncio.to_thread(
+            enrich_registered_foundations,item,query
+        )
+        for item in items
+    ])
+
+    evidence["items"] = (
+        list(enriched) + evidence["items"][2:]
+    )
+
+    usable = [
+        item for item in enriched
+        if item.get("current_document_reverified")
+        and item.get("foundations_extracted")
+        and item.get(
+            "foundation_classification",{}
+        ).get("own_reasoning_candidate_count",0) > 0
+    ]
+
+    evidence["external_search_attempted"] = False
+
+    if len(usable) < 2:
+        external = await search_external_jurisprudence(
+            query,limit=min(limit,3)
+        )
+
+        evidence.update({
+            "external_search": external,
+            "external_search_attempted": True,
+            "external_search_executed":
+                external["external_search_executed"]
+        })
+
+        verified_external = []
+        existing = {
+            (i.get("court"),i.get("decision_number"))
+            for i in usable
+        }
+
+        for candidate in external["candidates"]:
+            key = (
+                candidate.get("court"),
+                candidate.get("decision_number")
+            )
+
+            if key in existing:
+                continue
+
+            if not candidate.get("source_url"):
+                continue
+
+            try:
+                req = FoundationExtractionRequest(
+                    url=candidate["source_url"],
+                    expected_court=candidate["court"],
+                    expected_number=candidate["decision_number"],
+                    legal_issue=(
+                        query if 3 <= len(query) <= 300
+                        else None
+                    ),
+                    limit=4
+                )
+
+                payload = await asyncio.wait_for(
+                    extract_decision_passages(req),
+                    timeout=12
+                )
+
+                if payload.get("official_document_verified"):
+                    verified_external.append({
+                        "court": candidate["court"],
+                        "decision_number":
+                            candidate["decision_number"],
+                        "source_url": payload["source_url"],
+                        "sha256": payload["sha256_pdf"],
+                        "official_document_verified": True,
+                        "identity_status": "VERIFIED_IDENTITY",
+                        "foundation_evidence": payload,
+                        "foundation_classification":
+                            classify_integrated_foundations(payload),
+                        "original_legal_issue": query,
+                        "legal_relevance_verified": False,
+                        "ratio_decidendi_verified": False,
+                        "review_required": True
+                    })
+
+                break
+
+            except (
+                HTTPException,
+                ValueError,
+                KeyError,
+                asyncio.TimeoutError
+            ):
+                break
+
+        evidence["verified_external_documents"] = (
+            verified_external
+        )
+
+    context["jurisprudence_search_executed"] = bool(
+        evidence.get("registry_search_executed")
+        or evidence.get("external_search_executed")
+    )
+
+    context["ratio_decidendi_verified"] = False
+    context["generation_executed"] = False
+
+    return context
+
+
+def classify_integrated_foundations(payload):
+    passages = payload.get("foundations",[])
+    own_candidates = []
+    other_passages = []
+
+    for passage in passages:
+        if (
+            payload.get("official_document_verified") is True
+            and passage.get("reasoning_origin")
+                == "POSSIBLE_DECIDING_COURT_REASONING"
+            and passage.get("passage_truncated") is False
+            and passage.get("status") == "VERIFIED_PASSAGE"
+            and "mixed_source_review_required" not in
+                passage.get("origin_classification_indicators",[])
+        ):
+            own_candidates.append(passage)
+        else:
+            other_passages.append(passage)
+
+    return {
+        "documentary_passages_count": len(passages),
+        "own_reasoning_candidates": own_candidates,
+        "other_or_indeterminate_passages": other_passages,
+        "own_reasoning_candidate_count": len(own_candidates),
+        "judicial_authorship_verified": False,
+        "legal_relevance_verified": False,
+        "ratio_decidendi_verified": False,
+        "review_required": True
     }

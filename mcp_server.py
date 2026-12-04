@@ -870,16 +870,16 @@ def install_mcp(
         openWorldHint=False,
         idempotentHint=False,
     ))
-    def prepare_legal_context(
+    async def prepare_legal_context(
         q: str,
         mode: str = "PROFESIONAL",
         limit: int = 6,
     ) -> dict:
         """Prepara contexto jurídico para los modos PROFESIONAL,
         DOCENTE, INVESTIGACION y REVISION.
-        No genera una respuesta ni verifica automáticamente jurisprudencia."""
+        Recupera evidencia jurisprudencial; la pertinencia y ratio requieren revision."""
         user = _authenticated_mcp_user.get()
-        return legal_engine.prepare_context(
+        return await legal_engine.prepare_context_integrated(
             q, mode, user, limit
         )
 

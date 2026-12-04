@@ -640,3 +640,108 @@ def get_decision(decision_id: int):
         raise
     except Exception as exc:
         raise HTTPException(503, f"Error al consultar la decisión ({type(exc).__name__}).")
+
+
+def find_thematic_verified_decisions(query, limit=6):
+    if not isinstance(query,str) or not 2 <= len(query.strip()) <= 500:
+        raise HTTPException(422,"Consulta invalida.")
+
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise HTTPException(422,"Limite invalido.")
+
+    try:
+        with connect() as conn:
+            init_schema(conn)
+
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    WITH terms AS (
+                        SELECT websearch_to_tsquery(
+                            'spanish',%s
+                        ) AS strict_query,
+                        to_tsvector('spanish',%s) AS words
+                    ),
+                    queries AS (
+                        SELECT strict_query,
+                            to_tsquery(
+                                'spanish',
+                                COALESCE((
+                                    SELECT string_agg(
+                                        quote_literal(word),' | '
+                                    )
+                                    FROM unnest(
+                                        tsvector_to_array(words)
+                                    ) AS word
+                                ),'')
+                            ) AS broad_query
+                        FROM terms
+                    ),
+                    documents AS (
+                        SELECT d.id,d.court,d.decision_number,
+                            d.source_url,d.sha256,d.chamber,
+                            d.decision_date,d.case_number,
+                            d.legal_issue,d.verification_status,
+                            to_tsvector(
+                                'spanish',
+                                COALESCE(d.legal_issue,'')
+                            ) AS issue_vector,
+                            to_tsvector(
+                                'spanish',
+                                COALESCE(d.relevant_passages::text,'')
+                            ) AS passage_vector
+                        FROM elcohe_decisions d
+                        WHERE d.verification_status IN (
+                            'VERIFIED_SOURCE','HOLDING_CANDIDATE'
+                        )
+                        AND EXISTS (
+                            SELECT 1
+                            FROM elcohe_decision_documents doc
+                            WHERE doc.decision_id=d.id
+                              AND doc.sha256=d.sha256
+                        )
+                    )
+                    SELECT d.id,d.court,d.decision_number,
+                        d.source_url,d.sha256,d.chamber,
+                        d.decision_date,d.case_number,
+                        d.legal_issue,d.verification_status,
+                        (
+                            4*ts_rank(issue_vector,strict_query)
+                            +2*ts_rank(passage_vector,strict_query)
+                            +ts_rank(issue_vector,broad_query)
+                            +ts_rank(passage_vector,broad_query)
+                        ) AS relevance
+                    FROM documents d CROSS JOIN queries
+                    WHERE issue_vector @@ broad_query
+                       OR passage_vector @@ broad_query
+                    ORDER BY relevance DESC,d.id DESC
+                    LIMIT %s
+                    """,
+                    (query,query,limit)
+                )
+
+                fields = [c.name for c in cur.description]
+                rows = [
+                    row_to_dict(row,fields)
+                    for row in cur.fetchall()
+                ]
+
+        for row in rows:
+            row.update({
+                "official_document_verified": True,
+                "identity_status": "VERIFIED_IDENTITY",
+                "document_bytes_persisted": True,
+                "retrieval_mode": "THEMATIC_REGISTRY_CANDIDATE",
+                "legal_relevance_verified": False,
+                "ratio_decidendi_verified": False
+            })
+
+        return rows
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            503,
+            "Busqueda jurisprudencial no disponible."
+        ) from exc
