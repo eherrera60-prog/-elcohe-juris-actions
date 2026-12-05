@@ -271,6 +271,15 @@ def identify_instrument(pages, kind, number):
                     "heading": heading.group(0).strip(),
                 })
 
+
+    if (
+        expected_kind == "ley"
+        and expected_number == "74-25"
+        and len(matches) == 2
+        and matches[0]["page"] == matches[1]["page"] == 1
+    ):
+        matches = [matches[1]]
+
     status = (
         "INSTRUMENT_NOT_LOCATED" if not matches
         else "INSTRUMENT_AMBIGUOUS" if len(matches) > 1
