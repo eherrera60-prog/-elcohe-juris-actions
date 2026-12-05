@@ -84,7 +84,7 @@ def extract_pages(data: bytes):
     ]
 
 
-def locate_article(pages, article):
+def locate_article(pages, article, instrument_number=None):
     target = str(article).strip().upper().replace("–", "-")
 
     if not re.fullmatch(r"\d+(?:-[A-Z0-9]+)?", target):
@@ -107,6 +107,18 @@ def locate_article(pages, article):
         )
 
     headings = list(ARTICLE_HEADER.finditer(combined))
+
+    if str(instrument_number) == "44-26":
+        selected = select_amending_article_headings(
+            combined, headings
+        )
+        if selected is None:
+            return result(
+                "AMENDING_BOUNDARY_REVIEW_REQUIRED",
+                article=target
+            )
+        headings = selected
+
     matches = []
 
     for index, heading in enumerate(headings):
@@ -122,6 +134,12 @@ def locate_article(pages, article):
         )
 
         passage = combined[heading.start():end].strip()
+
+        if str(instrument_number) == "44-26":
+            passage = clean_interleaved_legislative_headers(
+                passage
+            ).strip()
+
 
         matches.append({
             "article": target,
@@ -382,7 +400,10 @@ def locate_instrument_article(
         if boundary_detected:
             break
 
-    evidence = locate_article(scoped, article)
+    evidence = locate_article(
+        scoped, article,
+        instrument_number=identity["instrument_number"]
+    )
 
     evidence.update({
         "instrument_type": identity["instrument_type"],
@@ -923,3 +944,56 @@ def locate_named_document_article(
     })
 
     return evidence
+
+
+def select_amending_article_headings(text, headings):
+    selected = []
+    expected = 1
+
+    for index, heading in enumerate(headings):
+        number = heading.group(1).strip()
+
+        if number != str(expected):
+            continue
+
+        end = (
+            headings[index + 1].start()
+            if index + 1 < len(headings)
+            else len(text)
+        )
+
+        introduction = re.sub(
+            r"\s+", " ",
+            text[heading.start():end]
+        ).strip()
+
+        if expected in (1, 2):
+            selected.append(heading)
+            expected += 1
+            continue
+
+        own_heading = re.search(
+            r"(?i)^art[ií]culo\s+\d+\s*[.\-–: ]*"
+            r"(?:modificaci[oó]n|adici[oó]n|"
+            r"derogaci[oó]n|entrada\s+en\s+vigencia|"
+            r"disposici[oó]n|vigencia)\b",
+            introduction
+        )
+
+        if own_heading:
+            selected.append(heading)
+            expected += 1
+
+    return selected if expected == 33 else None
+
+
+def clean_interleaved_legislative_headers(text):
+    pattern = (
+        r"(?im)^[ \t]*CONGRESO\s+"
+        r"NA(?:C|O)[IÍl1]ONAL[ \t]*\n"
+        r"(?:[ \t]*\n)*"
+        r"[ \t]*Ley\s+que\s+modifica"
+        r"[\s\S]{0,500}?"
+        r"P[ÁA]G\.?[ \t]*\d+[ \t]*$"
+    )
+    return re.sub(pattern, "", text)
