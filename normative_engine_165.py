@@ -283,7 +283,7 @@ def identify_instrument(pages, kind, number):
 
     if (
         expected_kind == "ley"
-        and expected_number == "97-25"
+        and expected_number in {"97-25", "88-26"}
         and len(matches) > 1
     ):
         legislative = []
