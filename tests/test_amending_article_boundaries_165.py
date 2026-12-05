@@ -94,3 +94,35 @@ def test_cross_page_substitutive_text():
     assert candidate["start_page"] == 1
     assert candidate["end_page"] == 2
     assert "Contenido sustitutivo completo." in candidate["text"]
+
+
+def test_individual_amendment_without_full_sequence():
+    text = (
+        "Articulo 3.- Modificacion del articulo 8.\n"
+        "Articulo 8.- Texto sustitutivo completo.\n"
+        "Articulo 4.- Modificacion del articulo 11.\n"
+        "Articulo 11.- Texto sustitutivo siguiente."
+    )
+    result = engine.locate_article(
+        [{"page": 1, "text": text}],
+        "3", instrument_number="44-26"
+    )
+    assert result["status"] == "ARTICLE_CANDIDATE"
+    assert "Texto sustitutivo completo." in (
+        result["candidates"][0]["text"]
+    )
+
+
+def test_missing_next_boundary_requires_review():
+    text = (
+        "Articulo 3.- Modificacion del articulo 8.\n"
+        "Articulo 8.- Texto sustitutivo.\n"
+        "Articulo 5.- Modificacion del articulo 104."
+    )
+    result = engine.locate_article(
+        [{"page": 1, "text": text}],
+        "3", instrument_number="44-26"
+    )
+    assert result["status"] == (
+        "AMENDING_BOUNDARY_REVIEW_REQUIRED"
+    )

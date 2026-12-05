@@ -118,6 +118,17 @@ def locate_article(pages, article, instrument_number=None):
                 article=target
             )
         headings = selected
+        numbers = [int(h.group(1)) for h in headings]
+
+        if target.isdigit():
+            requested = int(target)
+
+            if requested in numbers and requested < 32:
+                if requested + 1 not in numbers:
+                    return result(
+                        "AMENDING_BOUNDARY_REVIEW_REQUIRED",
+                        article=target
+                    )
 
     matches = []
 
@@ -948,43 +959,52 @@ def locate_named_document_article(
 
 def select_amending_article_headings(text, headings):
     selected = []
-    expected = 1
 
-    for index, heading in enumerate(headings):
+    for heading in headings:
         number = heading.group(1).strip()
 
-        if number != str(expected):
+        if not number.isdigit():
             continue
 
-        end = (
-            headings[index + 1].start()
-            if index + 1 < len(headings)
-            else len(text)
-        )
+        number = int(number)
 
         introduction = re.sub(
             r"\s+", " ",
-            text[heading.start():end]
+            text[heading.start():heading.start()+350]
         ).strip()
 
-        if expected in (1, 2):
-            selected.append(heading)
-            expected += 1
+        if number in (1, 2):
+            pattern = r"(?:objeto|[aá]mbito)"
+        elif 3 <= number <= 30:
+            pattern = (
+                r"(?:modificaci[oó]n|adici[oó]n|"
+                r"derogaci[oó]n|supresi[oó]n|"
+                r"incorporaci[oó]n|sustituci[oó]n)"
+            )
+        elif number in (31, 32):
+            pattern = (
+                r"(?:entrada\s+en\s+vigencia|"
+                r"vigencia|disposici[oó]n)"
+            )
+        else:
             continue
 
-        own_heading = re.search(
+        if re.match(
             r"(?i)^art[ií]culo\s+\d+\s*[.\-–: ]*"
-            r"(?:modificaci[oó]n|adici[oó]n|"
-            r"derogaci[oó]n|entrada\s+en\s+vigencia|"
-            r"disposici[oó]n|vigencia)\b",
+            + pattern + r"\b",
             introduction
-        )
-
-        if own_heading:
+        ):
             selected.append(heading)
-            expected += 1
 
-    return selected if expected == 33 else None
+    numbers = [int(h.group(1)) for h in selected]
+
+    if len(numbers) != len(set(numbers)):
+        return None
+
+    if numbers != sorted(numbers):
+        return None
+
+    return selected or None
 
 
 def clean_interleaved_legislative_headers(text):
