@@ -2561,6 +2561,49 @@ def search_thematic_normative_evidence(
 
 
 def retrieve_normative_context(query, actor):
+    from normative_engine_165 import named_normative_reference
+
+    if (
+        actor.get("role") not in {"admin", "user"}
+        or not actor.get("sub")
+    ):
+        raise HTTPException(403, "Acceso no autorizado.")
+
+    named = named_normative_reference(query)
+
+    if named is not None:
+        if named["association_review_required"]:
+            return {
+                **named,
+                "items": [],
+                "retrieval_mode": "NAMED_INSTRUMENT",
+                "unresolved_references": named["references"],
+                "document_recovered": False
+            }
+
+        if named["references"]:
+            return {
+                **named,
+                "status": "NAMED_INSTRUMENT_TEXT_NOT_RECOVERED",
+                "retrieval_mode": "NAMED_INSTRUMENT",
+                "items": [],
+                "unresolved_references": named["references"],
+                "document_recovered": False,
+                "document_availability_verified": False,
+                "retrieval_notice": (
+                    "Instrumento reconocido por denominacion. "
+                    "Su texto normativo requiere recuperacion "
+                    "documental y validacion independiente."
+                )
+            }
+
+        thematic = search_thematic_normative_evidence(
+            query, actor
+        )
+
+        thematic["named_instrument_recognition"] = named
+        return thematic
+
     parsed = parse_multiple_normative_references(query)
 
     if len(parsed["references"]) == 1:

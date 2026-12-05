@@ -531,3 +531,157 @@ def separate_legislative_closure(pages):
         "closure_candidate_detected": closed,
         "review_required": True,
     }
+
+
+NAMED_INSTRUMENTS = {
+    "CODIGO_PROCEDIMIENTO_CIVIL": (
+        "codigo de procedimiento civil",
+        "codigo procesal civil"
+    ),
+    "CODIGO_PROCESAL_PENAL": (
+        "codigo procesal penal",
+    ),
+    "CODIGO_CIVIL": (
+        "codigo civil",
+    ),
+    "CODIGO_TRABAJO": (
+        "codigo de trabajo",
+        "codigo laboral"
+    ),
+    "CODIGO_PENAL": (
+        "codigo penal",
+    ),
+    "CODIGO_COMERCIO": (
+        "codigo de comercio",
+    ),
+    "CONSTITUCION": (
+        "constitucion de la republica dominicana",
+        "constitucion dominicana",
+        "constitucion de la republica",
+        "constitucion"
+    )
+}
+
+
+def recognize_named_instruments(query):
+    import unicodedata
+
+    if not isinstance(query, str):
+        return []
+
+    text = "".join(
+        c for c in unicodedata.normalize(
+            "NFKD", query.casefold()
+        )
+        if not unicodedata.combining(c)
+    )
+
+    text = " ".join(text.split())
+    matches = []
+
+    for identity, aliases in NAMED_INSTRUMENTS.items():
+        for alias in sorted(aliases, key=len, reverse=True):
+            pattern = (
+                r"\b" + re.escape(alias) + r"\b"
+            )
+
+            match = re.search(pattern, text)
+
+            if match:
+                matches.append({
+                    "instrument_identity": identity,
+                    "matched_name": alias,
+                    "position": match.start(),
+                    "instrument_identity_verified": False
+                })
+                break
+
+    return sorted(
+        matches,
+        key=lambda item: item["position"]
+    )
+
+
+def named_normative_reference(query):
+    import unicodedata
+
+    instruments = recognize_named_instruments(query)
+
+    if not instruments:
+        return None
+
+    text = "".join(
+        c for c in unicodedata.normalize(
+            "NFKD", query.casefold()
+        )
+        if not unicodedata.combining(c)
+    )
+
+    text = " ".join(text.split())
+
+    articles = []
+
+    for match in re.finditer(
+        r"\b(?:articulos?|arts?\.?)\s+"
+        r"(\d+(?:[-–][a-z0-9]+)?"
+        r"(?:\s*(?:,|y|e)\s*"
+        r"\d+(?:[-–][a-z0-9]+)?)*)",
+        text
+    ):
+        articles.extend(
+            re.findall(
+                r"\d+(?:[-–][a-z0-9]+)?",
+                match.group(1)
+            )
+        )
+
+    articles = list(dict.fromkeys(
+        a.upper().replace("–", "-")
+        for a in articles
+    ))
+
+    numbered_instrument = bool(re.search(
+        r"\b(?:ley|decreto|resolucion)\s+"
+        r"(?:(?:num(?:ero)?\.?|no\.?)\s*)?"
+        r"\d+",
+        text
+    ))
+
+    ambiguous = (
+        len(instruments) > 1
+        or numbered_instrument
+        or len(articles) > 20
+        or bool(re.search(
+            r"\d+\s+(?:al|hasta)\s+\d+",
+            text
+        ))
+    )
+
+    references = []
+
+    if not ambiguous and len(instruments) == 1:
+        references = [
+            {
+                "instrument_identity":
+                    instruments[0]["instrument_identity"],
+                "article": article
+            }
+            for article in articles
+        ]
+
+    return {
+        "status": (
+            "NAMED_INSTRUMENT_ASSOCIATION_REVIEW_REQUIRED"
+            if ambiguous
+            else "NAMED_INSTRUMENT_RECOGNIZED"
+        ),
+        "recognized_instruments": instruments,
+        "requested_articles": articles[:20],
+        "references": references,
+        "association_review_required": ambiguous,
+        "instrument_identity_verified": False,
+        "article_verified": False,
+        "official_source_verified": False,
+        "vigency_verified": False,
+        "review_required": True
+    }
