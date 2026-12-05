@@ -238,6 +238,11 @@ def identify_instrument(pages, kind, number):
     expected_kind = fold(kind).strip()
     expected_number = normalize_instrument_number(number)
 
+    if expected_kind == "instrumento":
+        return identify_named_document(
+            pages, expected_number
+        )
+
     if expected_kind not in {
         "ley", "decreto", "resolucion"
     }:
@@ -292,6 +297,12 @@ def locate_instrument_article(
         return identity
 
     candidate = identity["candidates"][0]
+
+    if identity["instrument_type"] == "instrumento":
+        return locate_named_document_article(
+            pages, identity, article
+        )
+
     scoped = []
     started = False
     boundary_detected = False
@@ -685,3 +696,109 @@ def named_normative_reference(query):
         "vigency_verified": False,
         "review_required": True
     }
+
+
+def identify_named_document(pages, identity):
+    import unicodedata
+
+    identity = str(identity).strip().upper()
+
+    if identity not in NAMED_INSTRUMENTS:
+        return result("UNSUPPORTED_INSTRUMENT_TYPE")
+
+    def fold(value):
+        return "".join(
+            c for c in unicodedata.normalize(
+                "NFKD", value.casefold()
+            )
+            if not unicodedata.combining(c)
+        )
+
+    matches = []
+
+    for page in pages[:5]:
+        offset = 0
+
+        for line in page["text"].splitlines(keepends=True):
+            heading = " ".join(fold(line).split())
+            heading = heading.strip(" .:-")
+
+            aliases = NAMED_INSTRUMENTS[identity]
+
+            accepted = {
+                variant
+                for alias in aliases
+                for variant in (
+                    alias,
+                    alias + " dominicano",
+                    alias + " de la republica dominicana"
+                )
+            }
+
+            if heading in accepted:
+                matches.append({
+                    "page": page["page"],
+                    "offset": offset,
+                    "heading": line.strip()
+                })
+
+            offset += len(line)
+
+    status = (
+        "INSTRUMENT_NOT_LOCATED"
+        if not matches
+        else "INSTRUMENT_AMBIGUOUS"
+        if len(matches) > 1
+        else "INSTRUMENT_CANDIDATE"
+    )
+
+    return result(
+        status,
+        instrument_type="instrumento",
+        instrument_number=identity,
+        candidates=matches,
+        count=len(matches)
+    )
+
+
+def locate_named_document_article(
+    pages, identity, article
+):
+    candidate = identity["candidates"][0]
+    scoped = []
+
+    for page in pages:
+        if page["page"] < candidate["page"]:
+            continue
+
+        text = page["text"]
+
+        if page["page"] == candidate["page"]:
+            text = text[candidate["offset"]:]
+
+        following = INSTRUMENT_HEADER.search(text)
+
+        if following:
+            text = text[:following.start()]
+
+        scoped.append({
+            "page": page["page"],
+            "text": text
+        })
+
+        if following:
+            break
+
+    evidence = locate_article(scoped, article)
+
+    evidence.update({
+        "instrument_type": "instrumento",
+        "instrument_number": identity["instrument_number"],
+        "instrument_candidate": candidate,
+        "instrument_identity_verified": False,
+        "article_verified": False,
+        "vigency_verified": False,
+        "review_required": True
+    })
+
+    return evidence

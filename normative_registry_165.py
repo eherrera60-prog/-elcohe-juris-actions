@@ -364,6 +364,25 @@ def store_normative_document(
 
 def parse_normative_reference(query):
     import unicodedata
+    from normative_engine_165 import named_normative_reference
+
+    named = named_normative_reference(query)
+
+    if named is not None:
+        if (
+            named["association_review_required"]
+            or len(named["references"]) != 1
+        ):
+            return None
+
+        reference = named["references"][0]
+
+        return {
+            "instrument_type": "instrumento",
+            "instrument_number":
+                reference["instrument_identity"],
+            "article": reference["article"]
+        }
 
     instruments = re.findall(
         r"\b(ley|decreto|resoluci[oó]n)\s+"
@@ -2582,20 +2601,9 @@ def retrieve_normative_context(query, actor):
             }
 
         if named["references"]:
-            return {
-                **named,
-                "status": "NAMED_INSTRUMENT_TEXT_NOT_RECOVERED",
-                "retrieval_mode": "NAMED_INSTRUMENT",
-                "items": [],
-                "unresolved_references": named["references"],
-                "document_recovered": False,
-                "document_availability_verified": False,
-                "retrieval_notice": (
-                    "Instrumento reconocido por denominacion. "
-                    "Su texto normativo requiere recuperacion "
-                    "documental y validacion independiente."
-                )
-            }
+            return retrieve_named_normative_evidence(
+                named, actor
+            )
 
         thematic = search_thematic_normative_evidence(
             query, actor
@@ -2916,3 +2924,72 @@ ALTER TABLE elcohe_normative_index_state
 ADD COLUMN IF NOT EXISTS parser_revision
 INTEGER NOT NULL DEFAULT 1;
 """
+
+
+def retrieve_named_normative_evidence(named, actor):
+    from normative_engine_165 import NAMED_INSTRUMENTS
+
+    if (
+        actor.get("role") not in {"admin", "user"}
+        or not actor.get("sub")
+    ):
+        raise HTTPException(403, "Acceso no autorizado.")
+
+    response = {
+        **named,
+        "status": "NAMED_INSTRUMENT_TEXT_NOT_RECOVERED",
+        "retrieval_mode": "NAMED_INSTRUMENT",
+        "items": [],
+        "unresolved_references": [],
+        "document_recovered": False,
+        "document_availability_verified": False,
+        "legal_applicability_verified": False
+    }
+
+    for reference in named["references"]:
+        identity = reference["instrument_identity"]
+        article = reference["article"]
+
+        if identity not in NAMED_INSTRUMENTS:
+            raise HTTPException(
+                422, "Instrumento no reconocido."
+            )
+
+        alias = NAMED_INSTRUMENTS[identity][0]
+        canonical = f"Articulo {article} de {alias}"
+
+        retrieved = retrieve_normative_evidence(
+            canonical, actor
+        )
+
+        if (
+            retrieved["status"] in {
+                "ARTICLE_CANDIDATE",
+                "ARTICLE_TEXT_REVIEWED",
+                "ARTICLE_TEXT_VERIFIED"
+            }
+            and len(retrieved.get("items", [])) == 1
+        ):
+            response["items"].append({
+                **retrieved["items"][0],
+                "retrieval_basis": "NAMED_EXPLICIT_REFERENCE",
+                "individual_retrieval_status":
+                    retrieved["status"],
+                "legal_applicability_verified": False
+            })
+        else:
+            response["unresolved_references"].append({
+                **reference,
+                "status": retrieved["status"]
+            })
+
+    if response["items"]:
+        response["status"] = (
+            "NAMED_REFERENCES_PARTIALLY_RECOVERED"
+            if response["unresolved_references"]
+            else "NAMED_REFERENCES_RECOVERED"
+        )
+        response["document_recovered"] = True
+        response["document_availability_verified"] = True
+
+    return response

@@ -77,7 +77,18 @@ def test_numbered_law_unchanged():
     ) is None
 
 
-def test_no_document_certification():
+def test_no_document_certification(monkeypatch):
+    import normative_registry_165 as registry
+
+    monkeypatch.setattr(
+        registry,
+        "retrieve_normative_evidence",
+        lambda query, actor: {
+            "status": "NORMATIVE_DOCUMENT_NOT_FOUND",
+            "items": []
+        }
+    )
+
     result = retrieve_normative_context(
         "Artículo 1384 del Código Civil",
         {"role":"user","sub":"test-user"}
