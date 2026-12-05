@@ -873,7 +873,22 @@ def locate_named_document_article(
         if page["page"] == candidate["page"]:
             text = text[candidate["offset"]:]
 
-        following = INSTRUMENT_HEADER.search(text)
+        following = next(
+            (
+                match
+                for match in INSTRUMENT_HEADER.finditer(text)
+                if not text[match.end():]
+                .split(chr(10), 1)[0].strip()
+                and not (
+                    identity["instrument_number"] == "CODIGO_TRABAJO"
+                    and normalize_instrument_number(
+                        match.group(2)
+                    ) == "16-92"
+                    and page["page"] == candidate["page"]
+                )
+            ),
+            None
+        )
 
         if following:
             text = text[:following.start()]

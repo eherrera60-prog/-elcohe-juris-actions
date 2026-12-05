@@ -2591,6 +2591,61 @@ def retrieve_normative_context(query, actor):
     named = named_normative_reference(query)
 
     if named is not None:
+        import unicodedata
+
+        normalized = "".join(
+            c for c in unicodedata.normalize(
+                "NFKD", query.casefold()
+            )
+            if not unicodedata.combining(c)
+        )
+
+        penal_laws = {
+            "74-25": "CODIGO_PENAL",
+            "97-25": "CODIGO_PROCESAL_PENAL"
+        }
+
+        explicit_laws = list(dict.fromkeys(
+            re.findall(
+                r"\bley\s+(?:(?:num(?:ero)?\.?|no\.?)\s*)?(\d+-\d+)\b",
+                normalized
+            )
+        ))
+
+        identities = {
+            item["instrument_identity"]
+            for item in named["recognized_instruments"]
+        }
+
+        if (
+            len(explicit_laws) == 1
+            and explicit_laws[0] in penal_laws
+            and identities == {penal_laws[explicit_laws[0]]}
+            and 0 < len(named["requested_articles"]) <= 20
+            and not re.search(
+                r"\d+\s+(?:al|hasta)\s+\d+",
+                normalized
+            )
+        ):
+            number = explicit_laws[0]
+
+            recovered = retrieve_multiple_normative_evidence(
+                "Articulos "
+                + ", ".join(named["requested_articles"])
+                + " de la Ley " + number,
+                actor
+            )
+
+            recovered["temporal_selection"] = {
+                "basis": "EXPLICIT_LEGISLATIVE_NUMBER",
+                "instrument_number": number,
+                "vigency_verified": False,
+                "legal_applicability_verified": False,
+                "review_required": True
+            }
+
+            return recovered
+
         if named["association_review_required"]:
             return {
                 **named,
