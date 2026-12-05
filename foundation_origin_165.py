@@ -171,11 +171,12 @@ def refine_reasoning_origin(unit, base):
     )
 
     judicial_marker = bool(re.search(
-        r"^(?:(?:esta|la presente)\s+"
+        r"^(?:(?:esta|este|la presente|el presente|el|la)\s+"
         r"(?:sala|suprema corte de justicia|"
-        r"tribunal constitucional|corte de casacion)"
+        r"tribunal constitucional|tribunal|corte de casacion)"
         r"\s+(?:considera|estima|entiende|"
-        r"advierte|comprueba|determina)|"
+        r"advierte|comprueba|determina|concluye|"
+        r"constata|observa|verifica)|"
         r"considerando,?\s+que\s+esta\s+sala)\b",
         text,
     ))
@@ -192,6 +193,7 @@ def refine_reasoning_origin(unit, base):
         result.get("reasoning_origin") == "UNDETERMINED"
         and positive_attribution
         and judicial_marker
+        and not official_precedent_reference
         and not mixed_source
         and "explicit_precedent_reference" not in indicators
     ):

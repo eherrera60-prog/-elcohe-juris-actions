@@ -712,8 +712,8 @@ def find_thematic_verified_decisions(query, limit=6):
                             +ts_rank(passage_vector,broad_query)
                         ) AS relevance
                     FROM documents d CROSS JOIN queries
-                    WHERE issue_vector @@ broad_query
-                       OR passage_vector @@ broad_query
+                    WHERE issue_vector @@ strict_query
+                       OR passage_vector @@ strict_query
                     ORDER BY relevance DESC,d.id DESC
                     LIMIT %s
                     """,
@@ -732,6 +732,8 @@ def find_thematic_verified_decisions(query, limit=6):
                 "identity_status": "VERIFIED_IDENTITY",
                 "document_bytes_persisted": True,
                 "retrieval_mode": "THEMATIC_REGISTRY_CANDIDATE",
+                "relevance_status": "STRICT_LEXICAL_MATCH",
+                "semantic_relevance_verified": False,
                 "legal_relevance_verified": False,
                 "ratio_decidendi_verified": False
             })

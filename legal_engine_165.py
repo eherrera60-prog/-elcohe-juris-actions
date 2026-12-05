@@ -216,7 +216,15 @@ def retrieve_registered_jurisprudence(query, actor, limit=6):
         )
         response["registry_search_executed"] = True
 
-        if not results:
+        identity = explicit_decision_identity(query)
+
+        if identity:
+            results = [
+                row for row in results
+                if exact_decision_match(row, identity)
+            ]
+
+        if not results and identity is None:
             results = find_thematic_verified_decisions(
                 query.strip(),limit=min(limit,6)
             )
@@ -277,6 +285,11 @@ def retrieve_registered_jurisprudence(query, actor, limit=6):
         item.update({
             "official_document_verified": True,
             "verification_basis": "PREVIOUSLY_VERIFIED_REGISTRY",
+            "relevance_status": (
+                "EXACT_DOCUMENT_IDENTITY_MATCH"
+                if explicit_decision_identity(query)
+                else "LEXICAL_CANDIDATE_REVIEW_REQUIRED"
+            ),
             "identity_status": "VERIFIED_IDENTITY",
             "document_bytes_persisted": True,
             "current_document_reverified": False,
@@ -413,20 +426,26 @@ async def search_external_jurisprudence(query,limit=3):
                 "results": []
             }
 
-    searches = await asyncio.gather(
-        bounded(
-            "TC",
-            _search_tc_candidates(
-                query,None,limit
-            )
-        ),
-        bounded(
-            "SCJ",
-            search_scj_candidates(
-                query,limit=limit
+    identity = explicit_decision_identity(query)
+    operations = []
+
+    if identity is None or identity[0] == "TC":
+        operations.append(
+            bounded(
+                "TC",
+                _search_tc_candidates(query,None,limit)
             )
         )
-    )
+
+    if identity is None or identity[0] == "SCJ":
+        operations.append(
+            bounded(
+                "SCJ",
+                search_scj_candidates(query,limit=limit)
+            )
+        )
+
+    searches = await asyncio.gather(*operations)
 
     candidates = []
     seen = set()
@@ -434,6 +453,13 @@ async def search_external_jurisprudence(query,limit=3):
     for search in searches:
         for raw in search["results"]:
             item = dict(raw)
+
+            if identity and not exact_decision_match(
+                {**item, "court": search["court"]},
+                identity
+            ):
+                continue
+
             key = (
                 search["court"],
                 item.get("decision_number"),
@@ -508,7 +534,7 @@ async def prepare_context_integrated(
 
     evidence["external_search_attempted"] = False
 
-    if len(usable) < 2:
+    if external_search_required(query,enriched,usable):
         external = await search_external_jurisprudence(
             query,limit=min(limit,3)
         )
@@ -523,10 +549,22 @@ async def prepare_context_integrated(
         verified_external = []
         existing = {
             (i.get("court"),i.get("decision_number"))
-            for i in usable
+            for i in enriched
+            if i.get("current_document_reverified") is True
+            and i.get("foundations_extracted") is True
         }
 
+        deadline = asyncio.get_running_loop().time() + 12
+        attempts = 0
+
         for candidate in external["candidates"]:
+
+            remaining = (
+                deadline - asyncio.get_running_loop().time()
+            )
+
+            if remaining <= 0 or attempts >= 3:
+                break
             key = (
                 candidate.get("court"),
                 candidate.get("decision_number")
@@ -550,9 +588,11 @@ async def prepare_context_integrated(
                     limit=4
                 )
 
+                attempts += 1
+
                 payload = await asyncio.wait_for(
                     extract_decision_passages(req),
-                    timeout=12
+                    timeout=min(remaining, 8)
                 )
 
                 if payload.get("official_document_verified"):
@@ -573,7 +613,7 @@ async def prepare_context_integrated(
                         "review_required": True
                     })
 
-                break
+                    break
 
             except (
                 HTTPException,
@@ -581,11 +621,12 @@ async def prepare_context_integrated(
                 KeyError,
                 asyncio.TimeoutError
             ):
-                break
+                continue
 
         evidence["verified_external_documents"] = (
             verified_external
         )
+        evidence["external_verification_attempts"] = attempts
 
     context["jurisprudence_search_executed"] = bool(
         evidence.get("registry_search_executed")
@@ -645,3 +686,46 @@ def classify_integrated_foundations(payload):
         "ratio_decidendi_verified": False,
         "review_required": True
     }
+
+
+def explicit_decision_identity(query):
+    import re
+
+    value = query.strip().upper()
+
+    if re.fullmatch(r"TC/[0-9]{4}/[0-9]{2}", value):
+        return ("TC", value)
+
+    if re.fullmatch(
+        r"SCJ-[A-Z]{2,4}-[0-9]{2}-[0-9]+",
+        value
+    ):
+        return ("SCJ", value)
+
+    return None
+
+
+def exact_decision_match(item, identity):
+    if identity is None:
+        return False
+
+    return (
+        item.get("court") == identity[0]
+        and str(
+            item.get("decision_number", "")
+        ).strip().upper() == identity[1]
+    )
+
+
+def external_search_required(query, enriched, usable):
+    identity = explicit_decision_identity(query)
+
+    if identity:
+        return not any(
+            exact_decision_match(item, identity)
+            and item.get("current_document_reverified") is True
+            and item.get("foundations_extracted") is True
+            for item in enriched
+        )
+
+    return len(usable) < 2
