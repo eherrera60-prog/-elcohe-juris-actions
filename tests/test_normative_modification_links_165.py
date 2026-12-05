@@ -8,7 +8,11 @@ def test_penal_chain(article):
     links = registry.normative_modification_links(
         "74-25", article
     )
-    assert [x["instrument_number"] for x in links] == [
+    temporal = [
+        x for x in links
+        if x["relationship"] != "SUBSTANTIVE_AMENDMENT"
+    ]
+    assert [x["instrument_number"] for x in temporal] == [
         "44-26", "88-26"
     ]
 
@@ -56,7 +60,7 @@ def test_integrated_retrieval(monkeypatch):
         "test", {"role": "admin", "sub": "test"}
     )
 
-    assert len(result["related_normative_evidence"]) == 2
+    assert len(result["related_normative_evidence"]) == 3
     assert result["temporal_review_required"]
     assert not result["modification_search_complete"]
     assert all(

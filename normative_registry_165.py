@@ -3159,7 +3159,7 @@ def retrieve_named_normative_evidence(named, actor):
     return response
 
 
-def normative_modification_links(number, article):
+def _normative_modification_links_base(number, article):
     number, article = str(number), str(article)
 
     if number == "74-25" and article in {
@@ -3187,6 +3187,37 @@ def normative_modification_links(number, article):
         }]
 
     return []
+
+
+SUBSTANTIVE_AMENDMENTS_44_26 = {
+    "8": "3",
+    "11": "4",
+    "104": "5",
+    "121": "6"
+}
+
+
+def normative_modification_links(number, article):
+    number, article = str(number), str(article)
+
+    links = _normative_modification_links_base(
+        number, article
+    )
+
+    if (
+        number == "74-25"
+        and article in SUBSTANTIVE_AMENDMENTS_44_26
+    ):
+        links.insert(0, {
+            "instrument_number": "44-26",
+            "article":
+                SUBSTANTIVE_AMENDMENTS_44_26[article],
+            "relationship": "SUBSTANTIVE_AMENDMENT",
+            "affected_instrument": number,
+            "affected_article": article
+        })
+
+    return links
 
 
 def retrieve_normative_context(query, actor):
