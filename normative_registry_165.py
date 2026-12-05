@@ -3013,6 +3013,82 @@ def retrieve_named_normative_evidence(named, actor):
         alias = NAMED_INSTRUMENTS[identity][0]
         canonical = f"Articulo {article} de {alias}"
 
+        legislative_links = {
+            "CODIGO_PENAL": "74-25",
+            "CODIGO_PROCESAL_PENAL": "97-25",
+        }
+
+        if identity in legislative_links:
+            number = legislative_links[identity]
+
+            alternatives = [
+                (
+                    "LATER_LEGISLATIVE_TEXT",
+                    f"Articulo {article} de la Ley {number}"
+                ),
+                (
+                    "HISTORICAL_REGISTERED_TEXT",
+                    canonical
+                ),
+            ]
+
+            available = []
+            unavailable = []
+
+            for basis, reference_query in alternatives:
+                candidate = retrieve_normative_evidence(
+                    reference_query, actor
+                )
+
+                if (
+                    candidate["status"] in {
+                        "ARTICLE_CANDIDATE",
+                        "ARTICLE_TEXT_REVIEWED",
+                        "ARTICLE_TEXT_VERIFIED"
+                    }
+                    and len(candidate.get("items", [])) == 1
+                ):
+                    available.append({
+                        **candidate["items"][0],
+                        "retrieval_basis": basis,
+                        "individual_retrieval_status":
+                            candidate["status"],
+                        "requested_instrument_identity":
+                            identity,
+                        "temporal_selection_required": True,
+                        "legal_applicability_verified": False
+                    })
+                else:
+                    unavailable.append({
+                        "reference": reference_query,
+                        "status": candidate["status"]
+                    })
+
+            response["items"].extend(available)
+
+            response.setdefault(
+                "temporal_selection", []
+            ).append({
+                "instrument_identity": identity,
+                "article": article,
+                "status": "TEMPORAL_REVIEW_REQUIRED",
+                "linked_law": number,
+                "available_versions": len(available),
+                "unavailable_references": unavailable,
+                "automatic_version_selection": False,
+                "vigency_verified": False,
+                "legal_applicability_verified": False,
+                "review_required": True
+            })
+
+            if not available:
+                response["unresolved_references"].append({
+                    **reference,
+                    "status": "NO_LINKED_TEXT_RECOVERED"
+                })
+
+            continue
+
         retrieved = retrieve_normative_evidence(
             canonical, actor
         )
