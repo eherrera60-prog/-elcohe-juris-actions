@@ -769,7 +769,16 @@ def identify_named_document(pages, identity):
                 )
             }
 
-            if heading in accepted:
+            if (
+                heading in accepted
+                and (
+                    identity != "CONSTITUCION"
+                    or (
+                        line.strip().isupper()
+                        and not line.strip().endswith(".")
+                    )
+                )
+            ):
                 matches.append({
                     "page": page["page"],
                     "offset": offset,
