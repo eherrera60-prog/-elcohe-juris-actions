@@ -123,7 +123,7 @@ def locate_article(pages, article, instrument_number=None):
         if target.isdigit():
             requested = int(target)
 
-            if requested in numbers and requested < 32:
+            if requested in numbers and requested < 31:
                 if requested + 1 not in numbers:
                     return result(
                         "AMENDING_BOUNDARY_REVIEW_REQUIRED",
@@ -961,37 +961,40 @@ def select_amending_article_headings(text, headings):
     selected = []
 
     for heading in headings:
-        number = heading.group(1).strip()
+        value = heading.group(1).strip()
 
-        if not number.isdigit():
+        if not value.isdigit():
             continue
 
-        number = int(number)
+        number = int(value)
 
         introduction = re.sub(
             r"\s+", " ",
             text[heading.start():heading.start()+350]
         ).strip()
 
-        if number in (1, 2):
-            pattern = r"(?:objeto|[aá]mbito)"
-        elif 3 <= number <= 30:
+        if number == 1:
+            pattern = r"objeto\b"
+        elif number == 2:
+            pattern = r"[aá]mbito\b"
+        elif 3 <= number <= 29:
             pattern = (
                 r"(?:modificaci[oó]n|adici[oó]n|"
                 r"derogaci[oó]n|supresi[oó]n|"
                 r"incorporaci[oó]n|sustituci[oó]n)"
+                r"\s*(?:del|de|al)\b"
             )
-        elif number in (31, 32):
+        elif number in (30, 31, 32):
             pattern = (
                 r"(?:entrada\s+en\s+vigencia|"
-                r"vigencia|disposici[oó]n)"
+                r"vigencia|disposici[oó]n)\b"
             )
         else:
             continue
 
         if re.match(
             r"(?i)^art[ií]culo\s+\d+\s*[.\-–: ]*"
-            + pattern + r"\b",
+            + pattern,
             introduction
         ):
             selected.append(heading)
@@ -1009,11 +1012,13 @@ def select_amending_article_headings(text, headings):
 
 def clean_interleaved_legislative_headers(text):
     pattern = (
-        r"(?im)^[ \t]*CONGRESO\s+"
+        r"(?im)^[ \t]*"
+        r"(?:CONGRESO|CONGRE)\s+"
         r"NA(?:C|O)[IÍl1]ONAL[ \t]*\n"
         r"(?:[ \t]*\n)*"
-        r"[ \t]*Ley\s+que\s+modifica"
-        r"[\s\S]{0,500}?"
-        r"P[ÁA]G\.?[ \t]*\d+[ \t]*$"
+        r"(?:[ \t]*ASUNTO[ \t]*:?[ \t]*\n)?"
+        r"[ \t]*Ley\s+que\s+modifica\s+varias"
+        r"[\s\S]{0,600}?"
+        r"P[ÁA]G[.,]?[ \t]*\d+[ \t]*$"
     )
     return re.sub(pattern, "", text)

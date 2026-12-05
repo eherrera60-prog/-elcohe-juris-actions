@@ -126,3 +126,82 @@ def test_missing_next_boundary_requires_review():
     assert result["status"] == (
         "AMENDING_BOUNDARY_REVIEW_REQUIRED"
     )
+
+
+def test_real_terminal_article_31():
+    text = (
+        "Articulo 30.- Entrada en vigencia.\n"
+        "Texto de vigencia general.\n"
+        "Articulo 31. Entrada en vigencia diferida.\n"
+        "Los articulos 8, 9, 10 y 11.\n"
+        "CONGRESO NAOlONAL\n"
+        "Ley que modifica varias disposiciones\n"
+        "PAG. 27\n"
+        "Continuacion del texto normativo."
+    )
+
+    evidence = engine.locate_article(
+        [{"page": 26, "text": text}],
+        "31", instrument_number="44-26"
+    )
+
+    assert evidence["status"] == "ARTICLE_CANDIDATE"
+
+    passage = evidence["candidates"][0]["text"]
+
+    assert "Continuacion del texto normativo." in passage
+    assert "CONGRESO" not in passage
+
+
+def test_real_ocr_header_variants():
+    for heading in (
+        "CONGRE NACIONAL",
+        "CONGRESO NAOlONAL",
+        "CONGRESO NACIONAL"
+    ):
+        passage = (
+            "Texto anterior.\n" + heading + "\n"
+            "Ley que modifica varias disposiciones\n"
+            "PAG, 13\n"
+            "Texto posterior."
+        )
+
+        cleaned = engine.clean_interleaved_legislative_headers(
+            passage
+        )
+
+        assert heading not in cleaned
+        assert "Texto anterior." in cleaned
+        assert "Texto posterior." in cleaned
+
+
+def test_real_joined_amendment_heading():
+    text = (
+        "Articulo 9.- Modificacióndel articulo 124.\n"
+        "Articulo 124.- Texto sustitutivo.\n"
+        "Articulo 10.- Modificacion del articulo 141."
+    )
+
+    evidence = engine.locate_article(
+        [{"page": 1, "text": text}],
+        "9", instrument_number="44-26"
+    )
+
+    assert evidence["status"] == "ARTICLE_CANDIDATE"
+    assert "Texto sustitutivo." in (
+        evidence["candidates"][0]["text"]
+    )
+
+
+def test_documented_amendment_mapping():
+    from normative_registry_165 import (
+        SUBSTANTIVE_AMENDMENTS_44_26
+    )
+
+    expected = {'8': '3', '11': '4', '104': '5', '121': '6', '122': '7', '123': '8', '124': '9', '141': '10', '142': '11', '144': '12', '170': '13', '173': '14', '176': '15', '177': '16', '192': '17', '207': '18', '208': '19', '209': '20', '214': '22', '215': '23', '238': '24', '248': '25', '269': '26', '303': '27', '310': '28', '354': '29'}
+
+    for article, amendment in expected.items():
+        assert (
+            SUBSTANTIVE_AMENDMENTS_44_26[article]
+            == amendment
+        )
