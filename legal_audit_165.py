@@ -56,7 +56,7 @@ def evidence_identifier(kind, record):
     ).hexdigest()
 
 
-def build_evidence_catalog(context):
+def _build_evidence_catalog_base(context):
     catalog = {}
 
     def add(kind,record,permissions):
@@ -145,6 +145,37 @@ def build_evidence_catalog(context):
             })
 
     return catalog
+
+
+def build_evidence_catalog(context):
+    normative = context.get("normative_evidence") or {}
+
+    items = list(normative.get("items") or [])
+
+    for relation in normative.get(
+        "related_normative_evidence", []
+    ):
+        for item in relation.get("items", []):
+            items.append({
+                **item,
+                "retrieval_basis":
+                    "RELATED_NORMATIVE_EVIDENCE",
+                "normative_relationship":
+                    relation.get("relationship"),
+                "relationship_verified": False,
+                "legal_applicability_verified": False,
+                "review_required": True
+            })
+
+    expanded = {
+        **context,
+        "normative_evidence": {
+            **normative,
+            "items": items
+        }
+    }
+
+    return _build_evidence_catalog_base(expanded)
 
 
 def prepare_audit(context):

@@ -528,6 +528,17 @@ def retrieve_normative_evidence(query, actor):
     body = separate_legislative_closure(
         bounded_pages
     )["body_pages"]
+    body = [
+        {
+            **page,
+            "text": re.sub(
+                r"(?m)^[ \t]*-[ \t]*\d+[ \t]*-[ \t]*$",
+                "",
+                page["text"]
+            )
+        }
+        for page in body
+    ]
 
     result = locate_instrument_article(
         body,
