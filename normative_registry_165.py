@@ -505,7 +505,29 @@ def retrieve_normative_evidence(query, actor):
         response["status"] = "NORMATIVE_EVIDENCE_INCOMPLETE"
         return response
 
-    body = separate_legislative_closure(pages)["body_pages"]
+    bounded_pages = []
+
+    for page in pages:
+        closure = re.search(
+            r"(?im)^\s*Dada\s+en\s+la\s+ciudad\s+"
+            r"de\s+[^,]+,[\s\S]{0,350}?"
+            r"en\s+sesi[oó]n\s+extraordinaria"
+            r"\s+de\s+la\s+C[aá]mara",
+            page["text"]
+        )
+
+        if closure:
+            bounded_pages.append({
+                **page,
+                "text": page["text"][:closure.start()]
+            })
+            break
+
+        bounded_pages.append(page)
+
+    body = separate_legislative_closure(
+        bounded_pages
+    )["body_pages"]
 
     result = locate_instrument_article(
         body,
@@ -2579,7 +2601,7 @@ def search_thematic_normative_evidence(
     return response
 
 
-def retrieve_normative_context(query, actor):
+def _retrieve_normative_context_base(query, actor):
     from normative_engine_165 import named_normative_reference
 
     if (
@@ -3122,5 +3144,84 @@ def retrieve_named_normative_evidence(named, actor):
         )
         response["document_recovered"] = True
         response["document_availability_verified"] = True
+
+    return response
+
+
+def normative_modification_links(number, article):
+    number, article = str(number), str(article)
+
+    if number == "74-25" and article in {
+        "8", "9", "10", "11"
+    }:
+        return [
+            {
+                "instrument_number": "44-26",
+                "article": "31",
+                "relationship": "TEMPORAL_PROVISION"
+            },
+            {
+                "instrument_number": "88-26",
+                "article": "3",
+                "relationship":
+                    "MODIFIES_TEMPORAL_PROVISION"
+            }
+        ]
+
+    if number == "44-26" and article == "31":
+        return [{
+            "instrument_number": "88-26",
+            "article": "3",
+            "relationship": "MODIFYING_PROVISION"
+        }]
+
+    return []
+
+
+def retrieve_normative_context(query, actor):
+    response = _retrieve_normative_context_base(
+        query, actor
+    )
+
+    related = []
+    seen = set()
+
+    for item in response.get("items", []):
+        if item.get("instrument_type") != "ley":
+            continue
+
+        for link in normative_modification_links(
+            item.get("instrument_number"),
+            item.get("article")
+        ):
+            key = (
+                link["instrument_number"],
+                link["article"]
+            )
+
+            if key in seen:
+                continue
+
+            seen.add(key)
+
+            evidence = retrieve_normative_evidence(
+                f"Articulo {key[1]} de la Ley {key[0]}",
+                actor
+            )
+
+            related.append({
+                **link,
+                "retrieval_status": evidence["status"],
+                "items": evidence.get("items", []),
+                "relationship_verified": False,
+                "vigency_verified": False,
+                "legal_applicability_verified": False,
+                "review_required": True
+            })
+
+    if related:
+        response["related_normative_evidence"] = related
+        response["modification_search_complete"] = False
+        response["temporal_review_required"] = True
 
     return response
