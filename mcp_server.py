@@ -874,13 +874,14 @@ def install_mcp(
         q: str,
         mode: str = "PROFESIONAL",
         limit: int = 6,
+        claims: list[dict] | None = None,
     ) -> dict:
         """Prepara contexto jurídico para los modos PROFESIONAL,
         DOCENTE, INVESTIGACION y REVISION.
-        Recupera evidencia jurisprudencial; la pertinencia y ratio requieren revision."""
+        Recupera evidencia juridica y audita afirmaciones opcionales. Cada afirmacion incluye statement, type, evidence_ids y quotation cuando corresponda. La pertinencia y ratio requieren revision."""
         user = _authenticated_mcp_user.get()
         return await legal_engine.prepare_context_integrated(
-            q, mode, user, limit
+            q, mode, user, limit, claims=claims
         )
 
     mcp_app = mcp.streamable_http_app(

@@ -470,7 +470,7 @@ async def search_external_jurisprudence(query,limit=3):
 
 
 async def prepare_context_integrated(
-    query,mode,actor,limit=6
+    query,mode,actor,limit=6,claims=None
 ):
     import asyncio
     from juris_164 import (
@@ -597,6 +597,17 @@ async def prepare_context_integrated(
 
     from legal_audit_165 import prepare_audit
     context["legal_audit"] = prepare_audit(context)
+
+    if claims is not None:
+        from legal_audit_165 import audit_claims
+
+        try:
+            result = audit_claims(context, claims)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+        context["legal_audit"]["claim_audit_executed"] = True
+        context["legal_audit"]["claim_audit"] = result
 
     return context
 

@@ -115,3 +115,106 @@ def test_all_modes():
         result = prepare_audit(c)
         assert result["mode"]==mode
         assert not result["claim_audit_executed"]
+
+
+def test_normative_textual_match():
+    c = context()
+    c["normative_evidence"]["items"] = [{
+        "article_verified": True,
+        "article_text": "El recurso se interpondra por escrito."
+    }]
+
+    ref = next(
+        k for k, v in build_evidence_catalog(c).items()
+        if v["kind"] == "NORMATIVE"
+    )
+
+    result = audit_claims(c, [
+        claim(
+            "TEXTUAL_QUOTATION", [ref],
+            quotation="El recurso se interpondra por escrito."
+        )
+    ])
+
+    assert result["results"][0]["status"] == (
+        "TEXTUAL_MATCH_CONFIRMED"
+    )
+    assert result["report"]["legal_conclusions_certified"] == 0
+
+
+def test_unreviewed_normative_quote():
+    c = context()
+    c["normative_evidence"]["items"] = [{
+        "article_verified": False,
+        "article_text": "Texto normativo candidato."
+    }]
+
+    ref = next(
+        k for k, v in build_evidence_catalog(c).items()
+        if v["kind"] == "NORMATIVE"
+    )
+
+    result = audit_claims(c, [
+        claim(
+            "TEXTUAL_QUOTATION", [ref],
+            quotation="Texto normativo candidato."
+        )
+    ])
+
+    assert result["results"][0]["status"] == (
+        "TEXTUAL_MATCH_NOT_ESTABLISHED"
+    )
+
+
+def test_documentary_attribution_conflict():
+    c = context()
+    ref = next(
+        k for k, v in build_evidence_catalog(c).items()
+        if v["kind"] == "JURISPRUDENCE"
+    )
+
+    result = audit_claims(c, [
+        claim("JUDICIAL_ATTRIBUTION", [ref])
+    ])
+
+    assert result["results"][0]["status"] == (
+        "ATTRIBUTION_CONFLICT_CANDIDATE"
+    )
+    assert result["report"]["flagged_claim_count"] == 1
+
+
+def test_normative_evidence_insufficient():
+    c = context()
+    c["normative_evidence"]["items"] = [{
+        "article_verified": True,
+        "official_source_verified": False,
+        "vigency_verified": False
+    }]
+
+    ref = next(
+        k for k, v in build_evidence_catalog(c).items()
+        if v["kind"] == "NORMATIVE"
+    )
+
+    result = audit_claims(c, [
+        claim("NORMATIVE_VALIDITY", [ref])
+    ])
+
+    assert result["results"][0]["status"] == (
+        "NORMATIVE_EVIDENCE_INSUFFICIENT"
+    )
+
+
+def test_audit_report():
+    result = audit_claims(context(), [
+        claim("INTERPRETATION", []),
+        claim("DOCUMENTARY_REFERENCE", ["inexistente"])
+    ])
+
+    report = result["report"]
+
+    assert report["total_claims"] == 2
+    assert report["flagged_claim_count"] == 2
+    assert report["flagged_claim_ids"] == [1, 2]
+    assert not report["semantic_contradiction_detection"]
+    assert report["legal_conclusions_certified"] == 0

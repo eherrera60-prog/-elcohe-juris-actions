@@ -183,32 +183,14 @@ def audit_claims(context,claims):
         elif not found:
             status = "UNSUPPORTED_CLAIM"
 
-        elif kind == "TEXTUAL_QUOTATION":
-            quote = claim.get("quotation","")
-
-            if not isinstance(quote,str) or not quote.strip():
-                status = "QUOTATION_MISSING"
-
-            else:
-                matched = any(
-                    item["kind"] == "JURISPRUDENCE"
-                    and item["record"].get("truncated") is False
-                    and normalize_text(quote) in normalize_text(
-                        item["record"].get("text") or ""
-                    )
-                    for item in found
-                )
-
-                status = (
-                    "TEXTUAL_MATCH_CONFIRMED"
-                    if matched else "TEXTUAL_MATCH_NOT_ESTABLISHED"
-                )
-
-        elif kind == "NORMATIVE_VALIDITY":
-            status = "NORMATIVE_VALIDITY_REVIEW_REQUIRED"
-
-        elif kind == "JUDICIAL_ATTRIBUTION":
-            status = "JUDICIAL_AUTHORSHIP_REVIEW_REQUIRED"
+        elif kind in {
+            "TEXTUAL_QUOTATION",
+            "NORMATIVE_VALIDITY",
+            "JUDICIAL_ATTRIBUTION"
+        }:
+            status = evaluate_documentary_claim(
+                claim, found
+            )
 
         elif kind == "RATIO_DECIDENDI":
             status = "RATIO_REVIEW_REQUIRED"
@@ -234,7 +216,152 @@ def audit_claims(context,claims):
         "status":"CLAIM_AUDIT_COMPLETED",
         "claim_count":len(results),
         "results":results,
+        "report":build_audit_report(results),
         "semantic_verification_executed":False,
         "automatic_legal_certification":False,
         "review_required":True
+    }
+
+
+def documentary_texts(item):
+    record = item["record"]
+
+    if item["kind"] == "JURISPRUDENCE":
+        if record.get("truncated") is False:
+            return [record.get("text") or ""]
+        return []
+
+    if item["kind"] == "NORMATIVE":
+        if not item["permissions"].get("article_verified"):
+            return []
+
+        if any(record.get(k) is True for k in (
+            "truncated", "text_truncated", "passage_truncated"
+        )):
+            return []
+
+        return [
+            record[k] for k in (
+                "article_text", "candidate_text", "text"
+            )
+            if isinstance(record.get(k), str)
+            and record[k].strip()
+        ]
+
+    return []
+
+
+def evaluate_documentary_claim(claim, found):
+    kind = claim["type"]
+
+    if kind == "TEXTUAL_QUOTATION":
+        quote = claim.get("quotation", "")
+
+        if not isinstance(quote, str) or not quote.strip():
+            return "QUOTATION_MISSING"
+
+        matches = [
+            item for item in found
+            if any(
+                normalize_text(quote) in normalize_text(text)
+                for text in documentary_texts(item)
+            )
+        ]
+
+        if matches:
+            return "TEXTUAL_MATCH_CONFIRMED"
+
+        return "TEXTUAL_MATCH_NOT_ESTABLISHED"
+
+    if kind == "JUDICIAL_ATTRIBUTION":
+        judicial = [
+            item for item in found
+            if item["kind"] == "JURISPRUDENCE"
+        ]
+
+        if not judicial:
+            return "JUDICIAL_SOURCE_MISSING"
+
+        excluded = {
+            "PARTY_ARGUMENT",
+            "LOWER_COURT_QUOTATION",
+            "CITED_PRECEDENT",
+            "CITED_PRECEDENT_OR_MIXED_REVIEW",
+            "STATUTORY_QUOTATION",
+            "FACTUAL_BACKGROUND",
+            "NON_DECIDING_SECTION",
+            "OPERATIVE_PART"
+        }
+
+        if all(
+            item["record"].get("reasoning_origin") in excluded
+            for item in judicial
+        ):
+            return "ATTRIBUTION_CONFLICT_CANDIDATE"
+
+        return "JUDICIAL_AUTHORSHIP_REVIEW_REQUIRED"
+
+    if kind == "NORMATIVE_VALIDITY":
+        normative = [
+            item for item in found
+            if item["kind"] == "NORMATIVE"
+        ]
+
+        if not normative:
+            return "NORMATIVE_SOURCE_MISSING"
+
+        required = (
+            "article_verified",
+            "official_source_verified",
+            "vigency_verified",
+            "legal_applicability_verified"
+        )
+
+        if not any(
+            all(item["permissions"].get(k) is True
+                for k in required)
+            for item in normative
+        ):
+            return "NORMATIVE_EVIDENCE_INSUFFICIENT"
+
+        return "NORMATIVE_VALIDITY_REVIEW_REQUIRED"
+
+    return None
+
+
+def build_audit_report(results):
+    from collections import Counter
+
+    counts = dict(Counter(
+        item["status"] for item in results
+    ))
+
+    alerts = {
+        "UNKNOWN_EVIDENCE_REFERENCE",
+        "UNSUPPORTED_CLAIM",
+        "QUOTATION_MISSING",
+        "TEXTUAL_MATCH_NOT_ESTABLISHED",
+        "ATTRIBUTION_CONFLICT_CANDIDATE",
+        "JUDICIAL_SOURCE_MISSING",
+        "NORMATIVE_SOURCE_MISSING",
+        "NORMATIVE_EVIDENCE_INSUFFICIENT"
+    }
+
+    flagged = [
+        item["claim_id"] for item in results
+        if item["status"] in alerts
+    ]
+
+    return {
+        "total_claims": len(results),
+        "status_counts": counts,
+        "flagged_claim_ids": flagged,
+        "flagged_claim_count": len(flagged),
+        "documentary_matches": counts.get(
+            "TEXTUAL_MATCH_CONFIRMED", 0
+        ),
+        "legal_conclusions_certified": 0,
+        "semantic_contradiction_detection": False,
+        "documentary_conflict_detection": True,
+        "review_required": True
     }
