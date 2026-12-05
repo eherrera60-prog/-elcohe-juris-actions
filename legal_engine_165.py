@@ -595,6 +595,9 @@ async def prepare_context_integrated(
     context["ratio_decidendi_verified"] = False
     context["generation_executed"] = False
 
+    from legal_audit_165 import prepare_audit
+    context["legal_audit"] = prepare_audit(context)
+
     return context
 
 
