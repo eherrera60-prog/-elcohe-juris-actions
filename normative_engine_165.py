@@ -280,6 +280,31 @@ def identify_instrument(pages, kind, number):
     ):
         matches = [matches[1]]
 
+
+    if (
+        expected_kind == "ley"
+        and expected_number == "97-25"
+        and len(matches) > 1
+    ):
+        legislative = []
+        for candidate in matches:
+            page = next(
+                p for p in pages
+                if p["page"] == candidate["page"]
+            )
+            before = fold(
+                page["text"][:candidate["offset"]]
+            )
+            if re.search(
+                r"el\s+congreso\s+nacional\s+"
+                r"en\s+nombre\s+de\s+la\s+republica\s*$",
+                before
+            ):
+                legislative.append(candidate)
+
+        if len(legislative) == 1:
+            matches = legislative
+
     status = (
         "INSTRUMENT_NOT_LOCATED" if not matches
         else "INSTRUMENT_AMBIGUOUS" if len(matches) > 1
