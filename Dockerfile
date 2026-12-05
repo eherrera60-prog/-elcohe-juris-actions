@@ -7,5 +7,6 @@ COPY reasoning_scope_165.py ./
 COPY normative_engine_165.py ./
 COPY normative_registry_165.py normative_assessment_165.py ./
 COPY portal_normative_165.py ./
-COPY legal_audit_165.py ./\nENV PORT=8000
+COPY legal_audit_165.py ./
+ENV PORT=8000
 CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]
