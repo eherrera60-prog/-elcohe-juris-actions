@@ -205,3 +205,44 @@ def test_documented_amendment_mapping():
             SUBSTANTIVE_AMENDMENTS_44_26[article]
             == amendment
         )
+
+
+def test_real_article_21_ocr():
+    text = (
+        "Articulo 21.“ Modificacion del articulo 211.\n"
+        "Articulo 211.- Texto sustitutivo completo.\n"
+        "Articulo 22.- Modificacion del articulo 214."
+    )
+    evidence = engine.locate_article(
+        [{"page": 21, "text": text}],
+        "21", instrument_number="44-26"
+    )
+    assert evidence["status"] == "ARTICLE_CANDIDATE"
+    passage = evidence["candidates"][0]["text"]
+    assert "Articulo 21.“" in passage
+    assert "Texto sustitutivo completo." in passage
+
+
+def test_final_amendment_mapping():
+    from normative_registry_165 import (
+        SUBSTANTIVE_AMENDMENTS_44_26
+    )
+    assert SUBSTANTIVE_AMENDMENTS_44_26["211"] == "21"
+    assert len(SUBSTANTIVE_AMENDMENTS_44_26) == 27
+
+
+def test_residual_real_header():
+    text = (
+        "Texto anterior.\n"
+        "CONGRE NAC ONAL\n"
+        "Ley que modifica varias disposiciones de la Ley\n"
+        "Organica que instituye el Codigo Penal\n"
+        "Republica Dominicana num. 74-25, del 3 de agosto de\n"
+        "2025.                    PAG, 22\n"
+        "Texto posterior."
+    )
+    cleaned = engine.clean_interleaved_legislative_headers(text)
+    assert "PAG," not in cleaned
+    assert "CONGRE" not in cleaned
+    assert "Texto anterior." in cleaned
+    assert "Texto posterior." in cleaned

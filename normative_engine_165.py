@@ -1010,7 +1010,7 @@ def select_amending_article_headings(text, headings):
     return selected or None
 
 
-def clean_interleaved_legislative_headers(text):
+def _clean_legislative_headers_previous(text):
     pattern = (
         r"(?im)^[ \t]*"
         r"(?:CONGRESO|CONGRE)\s+"
@@ -1022,3 +1022,66 @@ def clean_interleaved_legislative_headers(text):
         r"P[ÁA]G[.,]?[ \t]*\d+[ \t]*$"
     )
     return re.sub(pattern, "", text)
+
+
+# Correccion especifica de delimitadores OCR de la Ley 44-26.
+_locate_article_documentary_base = locate_article
+
+def locate_article(pages, article, instrument_number=None):
+    if str(instrument_number) == "44-26":
+        pages = [
+            {
+                **page,
+                "text": re.sub(
+                    r"(?im)^([ \t]*art[ií]culo[ \t]+21[ \t]*\.)[“”\"]",
+                    r"\1-",
+                    page["text"]
+                )
+            }
+            for page in pages
+        ]
+
+    evidence = _locate_article_documentary_base(
+        pages, article, instrument_number
+    )
+
+    if str(instrument_number) == "44-26":
+        for candidate in evidence.get("candidates", []):
+            candidate["text"] = re.sub(
+                r"(?im)^([ \t]*art[ií]culo[ \t]+21[ \t]*\.)-",
+                r"\1“",
+                candidate["text"]
+            )
+
+    return evidence
+
+
+def clean_interleaved_legislative_headers(text):
+    pattern = (
+        r"(?im)^[ \t]*"
+        r"(?:(?:CONGRESO|CONGRE)\s+"
+        r"NA(?:C|O)(?:[IÍl1]|[ \t]+)ONAL[ \t]*\n"
+        r"(?:[ \t]*\n)*)?"
+        r"(?:[ \t]*ASUNTO[ \t]*:?[ \t]*\n)?"
+        r"[ \t]*Ley\s+que\s+modifica\s+varias"
+        r"[\s\S]{0,600}?"
+        r"74-25[\s\S]{0,100}?"
+        r"2025\.[ \t]*P[ÁA]G[.,]?[ \t]*\d+[ \t]*$"
+    )
+
+    text = re.sub(pattern, "", text)
+
+    return re.sub(
+        r"(?im)^[ \t]*(?:CONGRESO|CONGRE)[ \t]+"
+        r"NA(?:C|O)(?:[IÍl1]|[ \t]+)ONAL[ \t]*$",
+        "",
+        text
+    )
+
+
+_clean_legislative_headers_extended = clean_interleaved_legislative_headers
+
+def clean_interleaved_legislative_headers(text):
+    return _clean_legislative_headers_extended(
+        _clean_legislative_headers_previous(text)
+    )
