@@ -745,6 +745,47 @@ def identify_named_document(pages, identity):
             offset += len(line)
 
 
+
+    if identity in {"CODIGO_PENAL", "CODIGO_PROCESAL_PENAL"}:
+        competing = set()
+
+        for page in pages[:40]:
+            for line in page["text"].splitlines():
+                heading = " ".join(fold(line).split()).strip(" .:-")
+
+                for other, aliases in NAMED_INSTRUMENTS.items():
+                    if other == identity:
+                        continue
+
+                    accepted_other = {
+                        variant
+                        for alias in aliases
+                        for variant in (
+                            alias,
+                            alias + " dominicano",
+                            alias + " de la republica dominicana"
+                        )
+                    }
+
+                    if heading in accepted_other:
+                        competing.add(other)
+
+        if competing:
+            return result(
+                "INSTRUMENT_AMBIGUOUS",
+                instrument_type="instrumento",
+                instrument_number=identity,
+                candidates=matches,
+                competing_instruments=sorted(competing),
+                count=len(matches)
+            )
+
+        if len(matches) > 1:
+            matches = [min(
+                matches,
+                key=lambda item: (item["page"], item["offset"])
+            )]
+
     if identity == "CODIGO_TRABAJO" and len(matches) > 1:
         substantive = []
         for candidate in matches:
