@@ -716,7 +716,7 @@ def identify_named_document(pages, identity):
 
     matches = []
 
-    for page in pages[:5]:
+    for page in pages[:40]:
         offset = 0
 
         for line in page["text"].splitlines(keepends=True):
@@ -743,6 +743,28 @@ def identify_named_document(pages, identity):
                 })
 
             offset += len(line)
+
+
+    if identity == "CODIGO_TRABAJO" and len(matches) > 1:
+        substantive = []
+        for candidate in matches:
+            page = next(
+                p for p in pages
+                if p["page"] == candidate["page"]
+            )
+            fragment = fold(
+                page["text"][candidate["offset"]:]
+            )
+            fragment = " ".join(fragment.split())
+            if re.match(
+                r"codigo de trabajo de la republica dominicana "
+                r"ley (?:no|num)\.?\s*16-92 "
+                r"principios fundamentales",
+                fragment
+            ):
+                substantive.append(candidate)
+        if len(substantive) == 1:
+            matches = substantive
 
     status = (
         "INSTRUMENT_NOT_LOCATED"
