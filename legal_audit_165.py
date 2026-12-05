@@ -13,12 +13,44 @@ def normalize_text(value):
 
 
 def evidence_identifier(kind, record):
+    if kind == "KNOWLEDGE":
+        fields = (
+            "id", "name", "version", "sha256",
+            "position", "content", "text"
+        )
+
+    elif kind == "NORMATIVE":
+        fields = (
+            "instrument_type", "instrument_number",
+            "version", "document_sha256",
+            "article", "start_page", "end_page",
+            "text", "candidate_text", "article_text",
+            "reviewed_sha256", "truncated"
+        )
+
+    elif kind == "JURISPRUDENCE":
+        fields = (
+            "court", "decision_number", "sha256",
+            "page", "end_page", "foundation_number",
+            "text", "truncated"
+        )
+
+    else:
+        raise ValueError("Tipo de evidencia desconocido.")
+
+    identity = {
+        key: record[key]
+        for key in fields
+        if key in record
+    }
+
     data = json.dumps(
-        [kind,record],
+        [kind, identity],
         ensure_ascii=False,
         sort_keys=True,
         default=str
     )
+
     return kind + "-" + hashlib.sha256(
         data.encode("utf-8")
     ).hexdigest()
@@ -137,11 +169,13 @@ def prepare_audit(context):
     }
 
 
-def audit_claims(context,claims):
+def audit_claims(context,claims,*,catalog=None):
     if not isinstance(claims,list) or len(claims)>100:
         raise ValueError("Lista de afirmaciones invalida.")
 
-    catalog = build_evidence_catalog(context)
+    if catalog is None:
+        catalog = build_evidence_catalog(context)
+
     results = []
 
     allowed_types = {
@@ -208,6 +242,9 @@ def audit_claims(context,claims):
             "status":status,
             "evidence_ids":references,
             "missing_evidence_ids":missing,
+            "resolved_evidence_ids":[
+                item["evidence_id"] for item in found
+            ],
             "legal_conclusion_verified":False,
             "review_required":True
         })
@@ -232,7 +269,20 @@ def documentary_texts(item):
         return []
 
     if item["kind"] == "NORMATIVE":
-        if not item["permissions"].get("article_verified"):
+        independently_verified = (
+            item["permissions"].get("article_verified") is True
+        )
+
+        administrator_reviewed = (
+            record.get("article_text_reviewed") is True
+            and record.get("text_status")
+                == "ADMINISTRATOR_TEXT_REVIEWED"
+            and bool(record.get("reviewed_sha256"))
+        )
+
+        if not (
+            independently_verified or administrator_reviewed
+        ):
             return []
 
         if any(record.get(k) is True for k in (
@@ -242,7 +292,7 @@ def documentary_texts(item):
 
         return [
             record[k] for k in (
-                "article_text", "candidate_text", "text"
+                "article_text", "text"
             )
             if isinstance(record.get(k), str)
             and record[k].strip()

@@ -218,3 +218,177 @@ def test_audit_report():
     assert report["flagged_claim_ids"] == [1, 2]
     assert not report["semantic_contradiction_detection"]
     assert report["legal_conclusions_certified"] == 0
+
+
+def test_administrator_reviewed_normative_text():
+    c = context()
+
+    c["normative_evidence"]["items"] = [{
+        "article":"14",
+        "article_verified":False,
+        "article_text_reviewed":True,
+        "text_status":"ADMINISTRATOR_TEXT_REVIEWED",
+        "reviewed_sha256":"a"*64,
+        "text":"veinte (20) dias habiles",
+        "candidate_text":"Texto OCR incorrecto",
+        "truncated":False,
+        "official_source_verified":False,
+        "vigency_verified":False
+    }]
+
+    catalog = build_evidence_catalog(c)
+
+    ref = next(
+        k for k,v in catalog.items()
+        if v["kind"]=="NORMATIVE"
+    )
+
+    result = audit_claims(c,[
+        claim(
+            "TEXTUAL_QUOTATION",[ref],
+            quotation="veinte (20) dias habiles"
+        ),
+        claim(
+            "TEXTUAL_QUOTATION",[ref],
+            quotation="Texto OCR incorrecto"
+        ),
+        claim("NORMATIVE_VALIDITY",[ref])
+    ],catalog=catalog)
+
+    assert result["results"][0]["status"] == (
+        "TEXTUAL_MATCH_CONFIRMED"
+    )
+
+    assert result["results"][1]["status"] == (
+        "TEXTUAL_MATCH_NOT_ESTABLISHED"
+    )
+
+    assert result["results"][2]["status"] == (
+        "NORMATIVE_EVIDENCE_INSUFFICIENT"
+    )
+
+    assert not result["results"][0][
+        "legal_conclusion_verified"
+    ]
+
+
+def test_review_without_hash_not_accepted():
+    c = context()
+
+    c["normative_evidence"]["items"] = [{
+        "article_verified":False,
+        "article_text_reviewed":True,
+        "text_status":"ADMINISTRATOR_TEXT_REVIEWED",
+        "text":"Texto sin respaldo de revision."
+    }]
+
+    ref = next(
+        k for k,v in build_evidence_catalog(c).items()
+        if v["kind"]=="NORMATIVE"
+    )
+
+    result = audit_claims(c,[
+        claim(
+            "TEXTUAL_QUOTATION",[ref],
+            quotation="Texto sin respaldo de revision."
+        )
+    ])
+
+    assert result["results"][0]["status"] == (
+        "TEXTUAL_MATCH_NOT_ESTABLISHED"
+    )
+
+
+def test_stable_knowledge_identifier():
+    from legal_audit_165 import evidence_identifier
+
+    record = {
+        "id":1,
+        "sha256":"a"*64,
+        "position":2,
+        "content":"Contenido documental",
+        "relevance":1.5
+    }
+
+    original = evidence_identifier("KNOWLEDGE",record)
+
+    record["relevance"] = 3.9
+
+    assert evidence_identifier(
+        "KNOWLEDGE",record
+    ) == original
+
+    record["content"] = "Contenido modificado"
+
+    assert evidence_identifier(
+        "KNOWLEDGE",record
+    ) != original
+
+
+def test_stable_jurisprudential_identifier():
+    from legal_audit_165 import evidence_identifier
+
+    record = {
+        "court":"TC",
+        "decision_number":"TEST",
+        "sha256":"a"*64,
+        "page":10,
+        "text":"Fundamento documental",
+        "reasoning_origin":"UNDETERMINED"
+    }
+
+    original = evidence_identifier(
+        "JURISPRUDENCE",record
+    )
+
+    record["reasoning_origin"] = "PARTY_ARGUMENT"
+
+    assert evidence_identifier(
+        "JURISPRUDENCE",record
+    ) == original
+
+    record["page"] = 11
+
+    assert evidence_identifier(
+        "JURISPRUDENCE",record
+    ) != original
+
+
+def test_shared_catalog_resolution():
+    c = context()
+    catalog = build_evidence_catalog(c)
+
+    claims = [
+        claim("DOCUMENTARY_REFERENCE",[ref])
+        for ref in catalog
+    ]
+
+    result = audit_claims(
+        c,claims,catalog=catalog
+    )
+
+    for item in result["results"]:
+        assert item["missing_evidence_ids"] == []
+        assert item["resolved_evidence_ids"] == (
+            item["evidence_ids"]
+        )
+
+
+def test_normative_identifier_changes_with_text():
+    from legal_audit_165 import evidence_identifier
+
+    record = {
+        "article":"14",
+        "document_sha256":"a"*64,
+        "text":"Texto original"
+    }
+
+    original = evidence_identifier(
+        "NORMATIVE",record
+    )
+
+    record["text"] = "Texto modificado"
+
+    assert evidence_identifier(
+        "NORMATIVE",record
+    ) != original

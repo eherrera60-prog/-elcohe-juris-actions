@@ -602,7 +602,11 @@ async def prepare_context_integrated(
         from legal_audit_165 import audit_claims
 
         try:
-            result = audit_claims(context, claims)
+            result = audit_claims(
+                context,
+                claims,
+                catalog=context["legal_audit"]["evidence_catalog"]
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
