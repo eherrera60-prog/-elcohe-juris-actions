@@ -225,12 +225,52 @@ async def import_normative_document(
             "import_requires_expected_sha256": True
         }
 
-    stored = await run_in_threadpool(
-        registry.store_normative_document,
-        pdf, evidence,
-        instrument_type, instrument_number,
-        title.strip(), source_url, visibility, actor
-    )
+    try:
+        stored = await run_in_threadpool(
+            registry.store_normative_document,
+            pdf, evidence,
+            instrument_type, instrument_number,
+            title.strip(), source_url, visibility, actor
+        )
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise
+        return {
+            **response,
+            "status": (
+                "STORAGE_CONFLICT"
+                if exc.status_code == 409
+                else "STORAGE_REJECTED"
+            ),
+            "http_status": exc.status_code,
+            "document_stored": False,
+            "storage_outcome": "UNCONFIRMED",
+            "review_required": True
+        }
+    except Exception as exc:
+        import logging
+        import re
+
+        sqlstate = getattr(exc, "sqlstate", None)
+        if not isinstance(sqlstate, str) or not re.fullmatch(
+            r"[A-Z0-9]{5}", sqlstate
+        ):
+            sqlstate = None
+
+        logging.getLogger(__name__).error(
+            "Normative storage failure: type=%s sqlstate=%s",
+            type(exc).__name__, sqlstate
+        )
+
+        return {
+            **response,
+            "status": "STORAGE_FAILED",
+            "error_type": type(exc).__name__,
+            "sqlstate": sqlstate,
+            "document_stored": False,
+            "storage_outcome": "UNCONFIRMED",
+            "review_required": True
+        }
 
     return {
         **response,
