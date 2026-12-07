@@ -864,6 +864,44 @@ def install_mcp(
             q, user, limit
         )
 
+
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        openWorldHint=True,
+        idempotentHint=False
+    ))
+    async def import_normative_document(
+        source_url: str,
+        instrument_type: str,
+        instrument_number: str,
+        title: str,
+        operation: str = "PREVIEW",
+        expected_sha256: str | None = None,
+        visibility: str = "GENERAL",
+    ) -> dict:
+        """Importacion normativa exclusiva de administradores.
+        PREVIEW recupera y valida el PDF sin escribir.
+        IMPORT requiere autorizacion expresa y el SHA-256
+        obtenido en PREVIEW. Conserva versiones y auditoria.
+        No certifica automaticamente vigencia ni identidad."""
+        from normative_import_mcp_165 import (
+            import_normative_document as execute_import
+        )
+
+        user = _authenticated_mcp_user.get()
+
+        return await execute_import(
+            source_url=source_url,
+            instrument_type=instrument_type,
+            instrument_number=instrument_number,
+            title=title,
+            actor=user,
+            operation=operation,
+            expected_sha256=expected_sha256,
+            visibility=visibility
+        )
+
     @mcp.tool(annotations=ToolAnnotations(
         readOnlyHint=False,
         destructiveHint=False,
