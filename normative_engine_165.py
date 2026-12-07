@@ -18,6 +18,18 @@ OFFICIAL_HOSTS = frozenset({
     "poderjudicial.gob.do",
 })
 
+OFFICIAL_HOSTS = frozenset(OFFICIAL_HOSTS) | frozenset({
+    "ri.gob.do",
+    "www.ri.gob.do",
+    "sb.gob.do",
+    "www.sb.gob.do",
+    "dida.gob.do",
+    "www.dida.gob.do",
+    "tribunalconstitucional.gob.do",
+    "www.tribunalconstitucional.gob.do",
+    "www.poderjudicial.gob.do",
+})
+
 MAX_BYTES = 25 * 1024 * 1024
 MAX_PAGES = 600
 
@@ -240,10 +252,15 @@ async def recover_document(url: str):
 
 # Identificación conservadora de instrumentos legislativos.
 
+
 INSTRUMENT_HEADER = re.compile(
-    r"(?im)^[ \t]*(ley|decreto|resoluci[oó]n)"
-    r"[ \t]+(?:n[uú]m(?:ero)?\.?|no\.?|n[°º])"
-    r"[ \t]*(\d+(?:[ \t]*[-–][ \t]*\d+)?)"
+    r"(?im)^[ \t]*"
+    r"(ley|decreto|resoluci[oó]n)"
+    r"[ \t]+"
+    r"(?:(?:org[aá]nica|general|especial)[ \t]+)?"
+    r"(?:(?:n[uú]m(?:ero)?\.?|no\.?|"
+    r"n[°º.]|n\.?[ \t]*[°º])[ \t]*)?"
+    r"(\d+(?:[ \t]*[-–][ \t]*\d+)?)"
     r"(?=[ \t.,:;–—-]|$)"
 )
 
