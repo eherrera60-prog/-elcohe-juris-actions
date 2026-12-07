@@ -3264,3 +3264,78 @@ def retrieve_normative_context(query, actor):
     return response
 
 SUBSTANTIVE_AMENDMENTS_44_26["211"] = "21"
+
+
+def get_normative_inventory(
+    actor, instrument_type=None,
+    instrument_number=None, limit=100
+):
+    require_manager(actor)
+
+    if not isinstance(limit, int) or not 1 <= limit <= 500:
+        raise HTTPException(422, "Limite invalido.")
+
+    filters = []
+    params = []
+
+    if instrument_type:
+        filters.append("d.instrument_type = %s")
+        params.append(instrument_type.strip().lower())
+
+    if instrument_number:
+        filters.append("d.instrument_number = %s")
+        params.append(instrument_number.strip())
+
+    where = (
+        " WHERE " + " AND ".join(filters)
+        if filters else ""
+    )
+
+    query = """
+        SELECT d.id, d.instrument_type,
+               d.instrument_number, d.title,
+               d.visibility, d.active,
+               v.id, v.version, v.sha256,
+               v.page_count, v.source_url,
+               v.official_source_verified,
+               v.instrument_identity_verified,
+               v.vigency_verified
+        FROM elcohe_normative_documents d
+        LEFT JOIN elcohe_normative_versions v
+            ON v.document_id = d.id
+    """ + where + """
+        ORDER BY d.instrument_type,
+                 d.instrument_number,
+                 v.version DESC
+        LIMIT %s
+    """
+
+    params.append(limit + 1)
+
+    fields = (
+        "document_id", "instrument_type",
+        "instrument_number", "title",
+        "visibility", "active",
+        "version_id", "version", "sha256",
+        "page_count", "source_url",
+        "official_source_verified",
+        "instrument_identity_verified",
+        "vigency_verified"
+    )
+
+    with connect_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute(query, tuple(params))
+            rows = cur.fetchall()
+
+    return {
+        "status": "INVENTORY_READY",
+        "read_only": True,
+        "count": min(len(rows), limit),
+        "truncated": len(rows) > limit,
+        "records": [
+            dict(zip(fields, row))
+            for row in rows[:limit]
+        ]
+    }

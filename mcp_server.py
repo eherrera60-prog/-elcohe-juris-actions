@@ -871,6 +871,31 @@ def install_mcp(
         openWorldHint=True,
         idempotentHint=False
     ))
+    async def get_normative_inventory(
+        instrument_type: str | None = None,
+        instrument_number: str | None = None,
+        limit: int = 100,
+    ) -> dict:
+        """Consulta administrativa del inventario normativo.
+        Operacion de solo lectura, sin modificar registros."""
+        from normative_registry_165 import (
+            get_normative_inventory as execute_inventory
+        )
+        from starlette.concurrency import run_in_threadpool
+
+        user = _authenticated_mcp_user.get()
+
+        return await run_in_threadpool(
+            execute_inventory, user,
+            instrument_type, instrument_number, limit
+        )
+
+    @mcp.tool(annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        openWorldHint=True,
+        idempotentHint=False
+    ))
     async def import_normative_document(
         source_url: str,
         instrument_type: str,
