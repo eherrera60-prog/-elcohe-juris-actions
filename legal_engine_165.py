@@ -688,6 +688,17 @@ async def prepare_context_integrated(
             ]
         }
 
+    if normalize_mode(mode) == "ADVERSARIAL":
+        from adversarial_engine_165 import review_protocol
+
+        context["adversarial_review"]["protocols"] = {
+            level: review_protocol(level)
+            for level in ("RAPIDA", "INTEGRAL", "REFORZADA")
+        }
+        context["adversarial_review"]["default_level"] = "INTEGRAL"
+        context["adversarial_review"]["structural_validator_available"] = True
+        context["adversarial_review"]["structural_validator_executed"] = False
+
     from legal_audit_165 import prepare_audit
     context["legal_audit"] = prepare_audit(context)
 
