@@ -498,13 +498,52 @@ async def search_external_jurisprudence(query,limit=3):
 
 
 async def prepare_context_integrated(
-    query,mode,actor,limit=6,claims=None
+    query,mode,actor,limit=6,claims=None,
+    document=None,findings=None,review_level="INTEGRAL"
 ):
     import asyncio
     from juris_164 import (
         FoundationExtractionRequest,
         extract_decision_passages
     )
+
+    selected_mode = normalize_mode(mode)
+
+    if selected_mode != "ADVERSARIAL" and (
+        document is not None or findings is not None
+        or review_level != "INTEGRAL"
+    ):
+        raise HTTPException(
+            422, "Parametros exclusivos del modo ADVERSARIAL."
+        )
+
+    document_segments = None
+    selected_protocol = None
+
+    if selected_mode == "ADVERSARIAL":
+        from adversarial_engine_165 import (
+            segment_document, review_protocol
+        )
+
+        try:
+            selected_protocol = review_protocol(review_level)
+
+            if document is not None:
+                document_segments = segment_document(document)
+
+            if findings is not None and document is None:
+                raise ValueError(
+                    "Los hallazgos requieren el documento original."
+                )
+
+            if findings is not None and (
+                not isinstance(findings, list)
+                or len(findings) > 100
+            ):
+                raise ValueError("Lista de hallazgos invalida.")
+
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     context = await asyncio.to_thread(
         prepare_context,query,mode,actor,limit
@@ -701,6 +740,39 @@ async def prepare_context_integrated(
 
     from legal_audit_165 import prepare_audit
     context["legal_audit"] = prepare_audit(context)
+
+    if selected_mode == "ADVERSARIAL":
+        review = context["adversarial_review"]
+        review["selected_protocol"] = selected_protocol
+        review["selected_level"] = selected_protocol["level"]
+
+        review["document_segmentation_executed"] = (
+            document_segments is not None
+        )
+
+        if document_segments is not None:
+            review["document_segmentation"] = document_segments
+
+        if findings is not None:
+            from adversarial_engine_165 import validate_findings
+
+            try:
+                validation = validate_findings(
+                    document,
+                    findings,
+                    context["legal_audit"]["evidence_catalog"]
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+
+            review["findings_validation"] = validation
+            review["structural_validator_executed"] = True
+
+        review["document_used_as_search_query"] = False
+        review["semantic_review_executed"] = False
+        review["automatic_legal_certification"] = False
+        review["review_required"] = True
+
 
     if claims is not None:
         from legal_audit_165 import audit_claims
