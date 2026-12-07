@@ -1,6 +1,7 @@
 
 import asyncio
 import hashlib
+import normative_ocr_165 as ocr
 import re
 
 from fastapi import HTTPException
@@ -64,12 +65,23 @@ def validate_request(
 async def import_normative_document(
     source_url, instrument_type, instrument_number,
     title, actor, operation="PREVIEW",
-    expected_sha256=None, visibility="GENERAL"
+    expected_sha256=None, visibility="GENERAL", enable_ocr=False
 ):
-    validate_request(
-        source_url, instrument_type, instrument_number,
-        title, operation, expected_sha256, visibility, actor
-    )
+    try:
+        validate_request(
+            source_url, instrument_type, instrument_number,
+            title, operation, expected_sha256, visibility, actor
+        )
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise
+        return {
+            "status": "REQUEST_REJECTED",
+            "http_status": exc.status_code,
+            "reason": str(exc.detail),
+            "document_stored": False,
+            "review_required": True
+        }
 
     try:
         recovered = await asyncio.wait_for(
@@ -125,14 +137,30 @@ async def import_normative_document(
     ]
 
     if incomplete:
-        return {
-            "status": "OCR_REQUIRED",
-            "sha256": sha,
-            "page_count": len(pages),
-            "pages_requiring_ocr": incomplete,
-            "document_stored": False,
-            "review_required": True
-        }
+        if not enable_ocr:
+            return {
+                "status": "OCR_REQUIRED",
+                "sha256": sha,
+                "page_count": len(pages),
+                "pages_requiring_ocr": incomplete,
+                "document_stored": False,
+                "review_required": True
+            }
+
+        processed = await run_in_threadpool(
+            ocr.recover_scanned_pages, pdf, pages
+        )
+
+        if processed["status"] != "OCR_COMPLETED":
+            return {
+                "status": processed["status"],
+                "sha256": sha,
+                "page_count": len(pages),
+                "document_stored": False,
+                "review_required": True
+            }
+
+        pages = processed["pages"]
 
     identity = await run_in_threadpool(
         engine.identify_instrument,
@@ -158,7 +186,7 @@ async def import_normative_document(
             {
                 **page,
                 "raw_text": page["text"],
-                "extraction_method": "DIRECT_TEXT"
+                "extraction_method": page.get("extraction_method", "DIRECT_TEXT")
             }
             for page in pages
         ]

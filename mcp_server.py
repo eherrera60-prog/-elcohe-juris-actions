@@ -879,6 +879,7 @@ def install_mcp(
         operation: str = "PREVIEW",
         expected_sha256: str | None = None,
         visibility: str = "GENERAL",
+        enable_ocr: bool = False,
     ) -> dict:
         """Importacion normativa exclusiva de administradores.
         PREVIEW recupera y valida el PDF sin escribir.
@@ -899,7 +900,8 @@ def install_mcp(
             actor=user,
             operation=operation,
             expected_sha256=expected_sha256,
-            visibility=visibility
+            visibility=visibility,
+            enable_ocr=enable_ocr
         )
 
     @mcp.tool(annotations=ToolAnnotations(

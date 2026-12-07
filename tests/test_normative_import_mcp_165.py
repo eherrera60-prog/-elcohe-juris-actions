@@ -114,16 +114,17 @@ def test_unauthorized(isolated, actor):
     "https://example.com/test.pdf"
 ])
 def test_unapproved_source(isolated, url):
-    with pytest.raises(HTTPException):
-        execute(source_url=url)
+    result = execute(source_url=url)
+    assert result["status"] == "REQUEST_REJECTED"
+    assert result["document_stored"] is False
     assert isolated["recover"] == 0
     assert isolated["store"] == 0
 
 
 def test_import_requires_hash(isolated):
-    with pytest.raises(HTTPException) as exc:
-        execute(operation="IMPORT")
-    assert exc.value.status_code == 422
+    result = execute(operation="IMPORT")
+    assert result["status"] == "REQUEST_REJECTED"
+    assert result["http_status"] == 422
     assert isolated["recover"] == 0
 
 
@@ -173,6 +174,46 @@ def test_no_automatic_certification(isolated):
 
 
 def test_invalid_operation(isolated):
-    with pytest.raises(HTTPException):
-        execute(operation="DELETE")
+    result = execute(operation="DELETE")
+    assert result["status"] == "REQUEST_REJECTED"
+    assert isolated["store"] == 0
+
+
+def test_ocr_unavailable(isolated, monkeypatch):
+    monkeypatch.setattr(
+        importer.engine, "extract_pages",
+        lambda pdf: [{"page": 1, "text": ""}]
+    )
+
+    monkeypatch.setattr(
+        importer.ocr, "available", lambda: False
+    )
+
+    result = execute(enable_ocr=True)
+
+    assert result["status"] == "OCR_ENGINE_UNAVAILABLE"
+    assert isolated["store"] == 0
+
+
+def test_ocr_preview_without_write(isolated, monkeypatch):
+    monkeypatch.setattr(
+        importer.engine, "extract_pages",
+        lambda pdf: [{"page": 1, "text": ""}]
+    )
+
+    monkeypatch.setattr(
+        importer.ocr, "recover_scanned_pages",
+        lambda pdf, pages: {
+            "status": "OCR_COMPLETED",
+            "pages": [{
+                "page": 1,
+                "text": "Ley num. 108-05",
+                "extraction_method": "OCR_SPA"
+            }]
+        }
+    )
+
+    result = execute(enable_ocr=True)
+
+    assert result["status"] == "PREVIEW_READY"
     assert isolated["store"] == 0

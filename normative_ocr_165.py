@@ -1,112 +1,128 @@
 
-"""Procesamiento normativo local mediante OCR."""
-import hashlib
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
-from normative_engine_165 import (
-    extract_pages,
-    MAX_BYTES,
-    MAX_PAGES,
-)
 
-
-def process_local_document(path, selected_pages=None):
-    path = Path(path)
-
-    if path.stat().st_size > MAX_BYTES:
-        raise ValueError("DOCUMENT_TOO_LARGE")
-
-    data = path.read_bytes()
-    pages = extract_pages(data)
-
-    if len(pages) > MAX_PAGES:
-        raise ValueError("PAGE_LIMIT_EXCEEDED")
-
-    selected = (
-        set(selected_pages)
-        if selected_pages is not None
-        else set(range(1, len(pages) + 1))
+def available():
+    return bool(
+        shutil.which("tesseract")
+        and shutil.which("pdftoppm")
     )
 
-    if not selected or not selected.issubset(
-        range(1, len(pages) + 1)
-    ):
-        raise ValueError("INVALID_PAGE_SELECTION")
 
-    output = []
+def recover_scanned_pages(pdf, pages):
+    if not available():
+        return {
+            "status": "OCR_ENGINE_UNAVAILABLE",
+            "pages": pages
+        }
 
-    with tempfile.TemporaryDirectory() as directory:
+    missing = [
+        p["page"] for p in pages
+        if not p["text"].strip()
+    ]
+
+    if len(missing) > 60:
+        return {
+            "status": "OCR_PAGE_LIMIT_EXCEEDED",
+            "pages": pages
+        }
+
+    deadline = time.monotonic() + 120
+    recovered = []
+
+    with tempfile.TemporaryDirectory(
+        prefix="elcohe-ocr-"
+    ) as folder:
+
+        root = Path(folder)
+        source = root / "document.pdf"
+        source.write_bytes(pdf)
+
         for page in pages:
-            number = page["page"]
+            item = dict(page)
 
-            if number not in selected:
+            if item["text"].strip():
+                item["extraction_method"] = "DIRECT_TEXT"
+                recovered.append(item)
                 continue
 
-            text = page["text"].strip()
-            method = "DIRECT_TEXT"
+            remaining = deadline - time.monotonic()
 
-            if len(text) < 80:
-                for command in ("pdftoppm", "tesseract"):
-                    if not shutil.which(command):
-                        raise RuntimeError(
-                            "OCR_TOOL_UNAVAILABLE:" + command
-                        )
+            if remaining <= 0:
+                return {
+                    "status": "OCR_TIMEOUT",
+                    "pages": pages
+                }
 
-                prefix = Path(directory) / f"page-{number}"
+            prefix = root / "page"
 
-                subprocess.run([
-                    "pdftoppm",
-                    "-f", str(number),
-                    "-l", str(number),
-                    "-r", "300",
-                    "-gray",
-                    "-png",
-                    "-singlefile",
-                    str(path.resolve()),
-                    str(prefix),
-                ], check=True, capture_output=True, timeout=60)
+            try:
+                subprocess.run(
+                    [
+                        "pdftoppm",
+                        "-f", str(item["page"]),
+                        "-l", str(item["page"]),
+                        "-r", "180",
+                        "-scale-to", "2400",
+                        "-singlefile", "-png",
+                        str(source), str(prefix)
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=min(20, remaining)
+                )
 
-                image = prefix.with_suffix(".png")
+                remaining = deadline - time.monotonic()
 
-                result = subprocess.run([
-                    "tesseract",
-                    str(image),
-                    "stdout",
-                    "-l", "spa",
-                    "--psm", "6",
-                ], check=True, capture_output=True,
-                    text=True, timeout=120)
+                if remaining <= 0:
+                    return {
+                        "status": "OCR_TIMEOUT",
+                        "pages": pages
+                    }
 
-                text = result.stdout.strip()
-                method = "OCR_SPA"
+                result = subprocess.run(
+                    [
+                        "tesseract",
+                        str(prefix) + ".png",
+                        "stdout", "-l", "spa",
+                        "--psm", "3"
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=min(25, remaining)
+                )
 
-                image.unlink()
+            except subprocess.TimeoutExpired:
+                return {
+                    "status": "OCR_TIMEOUT",
+                    "pages": pages
+                }
 
-            output.append({
-                "page": number,
-                "text": text,
-                "extraction_method": method,
-                "text_available": bool(text),
-                "review_required": True,
-            })
+            except (OSError, subprocess.CalledProcessError):
+                return {
+                    "status": "OCR_PROCESSING_FAILED",
+                    "pages": pages
+                }
+
+            item["text"] = result.stdout.strip()
+            item["extraction_method"] = "OCR_SPA"
+
+            if not item["text"]:
+                return {
+                    "status": "OCR_EMPTY_PAGE",
+                    "page": item["page"],
+                    "pages": pages
+                }
+
+            recovered.append(item)
 
     return {
-        "status": "LOCAL_DOCUMENT_PROCESSED",
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "document_size": len(data),
-        "page_count": len(pages),
-        "processed_page_count": len(output),
-        "complete_document_processed": (
-            len(output) == len(pages)
-        ),
-        "source_type": "ADMINISTRATOR_SUPPLIED",
-        "official_source_verified": False,
-        "instrument_identity_verified": False,
-        "article_verified": False,
-        "vigency_verified": False,
-        "review_required": True,
-        "pages": output,
+        "status": "OCR_COMPLETED",
+        "pages": recovered,
+        "ocr_pages": missing
     }
