@@ -329,7 +329,6 @@ def identify_instrument(pages, kind, number):
 
     if (
         expected_kind == "ley"
-        and expected_number in {"97-25", "88-26"}
         and len(matches) > 1
     ):
         legislative = []
@@ -343,7 +342,7 @@ def identify_instrument(pages, kind, number):
             )
             if re.search(
                 r"el\s+congreso\s+nacional\s+"
-                r"en\s+nombre\s+de\s+la\s+republica\s*$",
+                r"en\s+nombre\s+de\s+la\s+republica[\s:,.–—-]*$",
                 before
             ):
                 legislative.append(candidate)
