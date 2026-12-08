@@ -165,6 +165,15 @@ elcohe_normative_validation_revocations (
 );
 '''
 
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS elcohe_normative_historical_provenance (
+    version_id BIGINT PRIMARY KEY REFERENCES elcohe_normative_versions(id),
+    provenance JSONB NOT NULL,
+    actor TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+"""
+
 def init_schema(conn):
     with conn.cursor() as cur:
         for statement in SCHEMA.split(";"):
@@ -233,7 +242,7 @@ def validate_package(pdf, evidence, kind, number):
 
 def store_normative_document(
     pdf, evidence, kind, number, title,
-    source_url, visibility, actor
+    source_url, visibility, actor, *, historical_provenance=None
 ):
     require_manager(actor)
 
@@ -250,6 +259,11 @@ def store_normative_document(
     package = validate_package(
         pdf, evidence, kind, number
     )
+
+    provenance = None
+    if historical_provenance is not None:
+        from normative_provenance_165 import validate_historical_provenance
+        provenance = validate_historical_provenance(historical_provenance, package, source_url)
 
     with connect_db() as conn:
         init_schema(conn)
@@ -321,7 +335,7 @@ def store_normative_document(
             """, (
                 document_id, version,
                 package["sha256"], pdf,
-                source_url, "ADMINISTRATOR_SUPPLIED",
+                source_url, ("HISTORICAL_SEGMENT_UNVERIFIED" if provenance is not None else "ADMINISTRATOR_SUPPLIED"),
                 package["page_count"]
             ))
 
@@ -342,6 +356,13 @@ def store_normative_document(
                 )
                 for p in package["pages"]
             ])
+
+            if provenance is not None:
+                cur.execute("""
+                    INSERT INTO elcohe_normative_historical_provenance
+                        (version_id,provenance,actor)
+                    VALUES (%s,%s::jsonb,%s)
+                """, (version_id,json.dumps(provenance),actor["sub"]))
 
             cur.execute("""
                 INSERT INTO elcohe_normative_audit
