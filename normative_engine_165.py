@@ -350,6 +350,10 @@ def identify_instrument(pages, kind, number):
         if len(legislative) == 1:
             matches = legislative
 
+    if expected_kind == "ley" and not matches:
+        from normative_historical_165 import historical_headings
+        matches = historical_headings(pages, expected_number)
+
     status = (
         "INSTRUMENT_NOT_LOCATED" if not matches
         else "INSTRUMENT_AMBIGUOUS" if len(matches) > 1
