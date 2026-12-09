@@ -70,7 +70,7 @@ def parse_package(content_type, raw, csrf):
         )
 
         if (
-            name not in allowed
+            name not in allowed | {"operation"}
             or name in fields
             or part.is_multipart()
             or part.defects
@@ -80,7 +80,7 @@ def parse_package(content_type, raw, csrf):
 
         fields[name] = part.get_payload(decode=True)
 
-    if set(fields) != allowed:
+    if not allowed <= set(fields) or set(fields) - allowed - {"operation"}:
         raise HTTPException(422, "Campos incompletos.")
 
     if not secrets.compare_digest(
@@ -118,6 +118,10 @@ def parse_package(content_type, raw, csrf):
     ):
         raise HTTPException(422, "Evidencia inválida.")
 
+    if "operation" in fields:
+        if fields["operation"] not in {b"PREVIEW", b"IMPORT"}:
+            raise HTTPException(422, "Operación inválida.")
+        metadata["operation"] = fields["operation"].decode("ascii")
     return fields["pdf"], evidence, metadata
 
 
@@ -187,7 +191,10 @@ async def normative_home(request: Request):
             "<label>Evidencia documental JSON</label>"
             "<input type='file' name='evidence' "
             "accept='.json' required>"
-            "<button>Incorporar documento</button>"
+            "<p>Para documentos históricos, adjunte evidencia con historical_provenance. "
+            "Revise el PDF y el texto antes de incorporar.</p>"
+            "<button name='operation' value='PREVIEW'>Validar sin guardar</button>"
+            "<button name='operation' value='IMPORT'>Incorporar documento</button>"
             "</form></section>"
         )
 
@@ -909,16 +916,20 @@ async def normative_import(request: Request):
         session["csrf"]
     )
 
+    from normative_historical_portal_165 import process_package
     result = await run_in_threadpool(
-        registry.store_normative_document,
+        process_package,
         pdf, evidence,
         metadata["kind"],
         metadata["number"],
         metadata["title"],
         metadata["source_url"],
         metadata["visibility"],
-        actor
+        actor, metadata.get("operation")
     )
+
+    if result["status"] == "PREVIEW_READY":
+        return render("<h2>Validación sin almacenamiento</h2><pre>" + escape(json.dumps(result, ensure_ascii=False, indent=2)) + "</pre><a href='/portal/normative'>Volver</a>")
 
     return render(
         "<section><h2>Resultado de incorporación</h2>"

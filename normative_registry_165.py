@@ -262,6 +262,8 @@ def store_normative_document(
 
     provenance = None
     if historical_provenance is not None:
+        if visibility != "ADMIN":
+            raise HTTPException(422, "Documento histórico requiere acceso ADMIN.")
         from normative_provenance_165 import validate_historical_provenance
         provenance = validate_historical_provenance(historical_provenance, package, source_url)
 
@@ -310,6 +312,11 @@ def store_normative_document(
             existing = cur.fetchone()
 
             if existing:
+                if provenance is not None:
+                    cur.execute("SELECT provenance FROM elcohe_normative_historical_provenance WHERE version_id=%s", (existing[0],))
+                    previous = cur.fetchone()
+                    if not previous or previous[0] != provenance:
+                        raise HTTPException(409, "Procedencia histórica diferente o ausente.")
                 return {
                     "status": "DUPLICATE",
                     "version_id": existing[0],
