@@ -12,5 +12,6 @@ COPY legal_audit_165.py ./
 COPY adversarial_engine_165.py ./
 COPY normative_import_mcp_165.py ./
 COPY normative_ocr_165.py ./
+COPY normative_historical_165.py normative_historical_portal_165.py normative_provenance_165.py ./
 ENV PORT=8000
 CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]
