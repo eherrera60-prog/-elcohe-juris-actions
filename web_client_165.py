@@ -309,6 +309,9 @@ async def portal(request: Request):
         admin_action = ("<form method='post' action='/portal/admin/activate-m2m'>"
             f"<input type='hidden' name='csrf' value='{csrf}'>"
             "<button>Activar cliente M2M</button></form>")
+    from legal_generation_165 import configured
+    pilot = ("<button name='generate' value='1'>Generar orientación piloto (envío externo autorizado)</button>"
+             if session.get("role") == "admin" and configured() else "")
     return app_page("<section><h2>Preparar contexto jurídico</h2>"
         "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. "
         "La recuperación documental no constituye una respuesta jurídica generada.</p>"
@@ -316,7 +319,7 @@ async def portal(request: Request):
         f"<input type='hidden' name='csrf' value='{csrf}'>"
         f"<label for='mode'>Modo jurídico</label><select id='mode' name='mode'>{options}</select>"
         "<label for='q'>Consulta</label><textarea id='q' name='q' required minlength='2' maxlength='500' rows='5'></textarea>"
-        "<button>Recuperar contexto</button></form></section>"
+        "<button>Recuperar contexto</button>" + pilot + "</form></section>"
         "<section><h2>Herramientas</h2><nav>"
         "<a href='/portal/research'>Centro de investigación jurisprudencial</a>"
         "<a href='/portal/normative'>Biblioteca normativa</a>"
@@ -339,10 +342,10 @@ async def portal_context(request: Request):
         if len(raw) > 8192:
             raise HTTPException(400, "Solicitud demasiado extensa.")
     try:
-        form = parse_qs(raw.decode(), keep_blank_values=True, max_num_fields=3)
+        form = parse_qs(raw.decode(), keep_blank_values=True, max_num_fields=4)
     except (UnicodeError, ValueError):
         raise HTTPException(400, "Solicitud inválida.")
-    if set(form) != {"csrf", "mode", "q"} or any(len(v)!=1 for v in form.values()):
+    if set(form) not in ({"csrf", "mode", "q"}, {"csrf", "mode", "q", "generate"}) or any(len(v)!=1 for v in form.values()):
         raise HTTPException(400, "Solicitud inválida.")
     if not secrets.compare_digest(session["csrf"].encode(), form["csrf"][0].encode()):
         raise HTTPException(403, "Solicitud no autorizada.")
@@ -352,6 +355,9 @@ async def portal_context(request: Request):
     actor = await require_active_user(request, token=session["token"])
     from legal_engine_165 import prepare_context_integrated
     result = await prepare_context_integrated(query, mode, actor, limit=3)
+    if form.get("generate") == ["1"]:
+        from legal_generation_165 import generate_pilot
+        result["generation_pilot"] = await generate_pilot(result, actor, consent=True)
     return app_page(render_context(result, actor))
 
 
@@ -367,9 +373,14 @@ def render_context(result, actor):
     admin = actor.get("role") == "admin"
     parts = ["<section><h2>Contexto recuperado</h2><p>" + e(result.get("query")) +
              "</p><p>Modo: " + e(result.get("mode")) + "</p>"
-             "<p class='notice'>Material sujeto a revisión profesional. No se ha ejecutado generación de respuestas.</p>"
+             "<p class='notice'>Material sujeto a revisión profesional. No se ha ejecutado generación de respuestas en el motor documental.</p>"
              "<a class='button' href='/portal'>Nueva consulta</a></section>",
              "<section><h2>Fundamentos normativos</h2><p>Estado: " + e(norm.get("status")) + "</p>"]
+    pilot = result.get("generation_pilot")
+    if pilot and admin:
+        parts.insert(1, "<section><h2>Orientación generativa piloto</h2><p>" + e(pilot.get("status")) +
+                     "</p><p>" + e(pilot.get("text")) + "</p><p>Referencias: " + e(pilot.get("evidence_ids")) +
+                     "</p><p>No certificada; revisión profesional obligatoria.</p></section>")
     for item in (norm.get("items") or []) + (norm.get("page_candidates") or []):
         parts.append("<article><h3>" + e(item.get("title") or item.get("instrument_number")) +
                      "</h3><p>Artículo candidato: " + e(item.get("article")) +

@@ -8,7 +8,7 @@ COPY reasoning_scope_165.py ./
 COPY normative_engine_165.py ./
 COPY normative_registry_165.py normative_assessment_165.py ./
 COPY portal_normative_165.py ./
-COPY legal_audit_165.py ./
+COPY legal_audit_165.py legal_generation_165.py ./
 COPY adversarial_engine_165.py ./
 COPY normative_import_mcp_165.py ./
 COPY normative_ocr_165.py ./
