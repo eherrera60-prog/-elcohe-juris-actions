@@ -55,6 +55,10 @@ def test_thematic_dispatch(monkeypatch):
 
 def test_thematic_empty(monkeypatch):
     monkeypatch.setattr(
+        r, "search_normative_pages",
+        Mock(return_value=[])
+    )
+    monkeypatch.setattr(
         r,"search_normative_articles",
         Mock(return_value=[])
     )
@@ -107,6 +111,10 @@ def test_thematic_preserves_evidence(monkeypatch):
 
 
 def test_changed_version_excluded(monkeypatch):
+    monkeypatch.setattr(
+        r, "search_normative_pages",
+        Mock(return_value=[])
+    )
     monkeypatch.setattr(
         r,"search_normative_articles",
         Mock(return_value=[{

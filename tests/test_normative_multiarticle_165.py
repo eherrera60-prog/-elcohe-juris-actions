@@ -26,7 +26,7 @@ def test_multiple_instruments():
     assert [
         (x["instrument_number"], x["article"])
         for x in result["references"]
-    ] == [("2-23","14"),("834-78","5")]
+    ] == [("2-23","14"),("834","5")]
 
 def test_ambiguity():
     result = r.parse_multiple_normative_references(

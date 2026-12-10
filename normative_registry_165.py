@@ -390,7 +390,51 @@ def store_normative_document(
             }
 
 
+
+def normalize_historical_normative_query(query):
+    """Normaliza referencias historicas conocidas."""
+    if not isinstance(query, str):
+        return query
+
+    return re.sub(
+        r"\b(ley\s+(?:(?:n[uú]m(?:ero)?|no)\.?\s*)?)"
+        r"(834|845)(?:[-–](?:1978|78)|\s+de\s+1978)\b"
+        r"(?![-–]\d)",
+        lambda m: m.group(1) + m.group(2),
+        query,
+        flags=re.I
+    )
+
+
+def recover_normative_page_candidates(query, actor, limit):
+    """Recupera paginas sin atribuir identidad de articulo."""
+    hits = search_normative_pages(query, actor, limit)
+
+    return [
+        {
+            "instrument_type": hit["instrument_type"],
+            "instrument_number": hit["instrument_number"],
+            "version_id": hit["version_id"],
+            "document_sha256": hit["document_sha256"],
+            "page": hit["page"],
+            "text": hit["text"][:12000],
+            "text_truncated": len(hit["text"]) > 12000,
+            "relevance": float(hit["relevance"]),
+            "retrieval_basis": "THEMATIC_PAGE_CANDIDATE",
+            "article_verified": False,
+            "official_source_verified": False,
+            "instrument_identity_verified": False,
+            "vigency_verified": False,
+            "legal_applicability_verified": False,
+            "review_required": True,
+            "text_status": "DOCUMENTARY_PAGE_PENDING_REVIEW"
+        }
+        for hit in hits
+    ]
+
+
 def parse_normative_reference(query):
+    query = normalize_historical_normative_query(query)
     import unicodedata
     from normative_engine_165 import named_normative_reference
 
@@ -2199,6 +2243,7 @@ MULTI_ARTICLE_PATTERN = re.compile(
 
 
 def parse_multiple_normative_references(query):
+    query = normalize_historical_normative_query(query)
     import unicodedata
 
     if not isinstance(query, str):
@@ -2404,6 +2449,7 @@ USING GIN (to_tsvector('spanish', prepared_text));
 
 
 def search_normative_pages(query, actor, limit=24):
+    query = normalize_historical_normative_query(query)
     if (
         actor.get("role") not in {"admin", "user"}
         or not actor.get("sub")
@@ -2636,6 +2682,17 @@ def search_thematic_normative_evidence(
         response["status"] = "THEMATIC_CANDIDATES_RECOVERED"
 
     response["matched_pages"] = len(hits)
+
+    if not response["items"]:
+        candidates = recover_normative_page_candidates(
+            query, actor, limit
+        )
+
+        if candidates:
+            response["page_candidates"] = candidates
+            response["status"] = "DOCUMENTARY_PAGE_CANDIDATES_RECOVERED"
+            response["page_retrieval_basis"] = "LEXICAL_FALLBACK"
+            response["article_recovery_complete"] = False
 
     return response
 
@@ -2915,6 +2972,7 @@ def ensure_normative_article_index(conn,actor):
 
 
 def search_normative_articles(query,actor,limit=24):
+    query = normalize_historical_normative_query(query)
     if (
         actor.get("role") not in {"admin","user"}
         or not actor.get("sub")
