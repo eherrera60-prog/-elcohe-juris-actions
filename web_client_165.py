@@ -277,7 +277,7 @@ def app_page(body):
 
 @router.get("/portal/app.css", include_in_schema=False)
 async def app_css():
-    return Response("""*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#10243e;font:16px/1.6 system-ui,sans-serif}header,footer{background:#10243e;color:white;padding:24px max(5vw,16px)}header{display:flex;align-items:center;gap:18px;border-bottom:4px solid #c8a45d}h1,p{margin:0 0 12px}h1{font-size:clamp(1.3rem,4vw,2rem)}small{font-size:.65em;color:#e7c982}main{max-width:1100px;margin:auto;padding:28px 5vw}section{background:white;border:1px solid #d5dce4;border-radius:12px;padding:22px;margin-bottom:20px}a{color:#245b91}footer a{color:#e7c982}button,.button{display:inline-block;background:#10243e;color:white;border:0;border-radius:6px;padding:12px 18px;font:inherit;text-decoration:none;cursor:pointer}label{display:block;margin-top:12px}textarea,select{width:100%;padding:12px;font:inherit;border:1px solid #8493a5;border-radius:6px;margin-bottom:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}nav a{display:inline-block;margin-right:12px}a:focus-visible,button:focus-visible{outline:3px solid #c8a45d;outline-offset:3px}""", media_type="text/css", headers=HEADERS)
+    return Response("""*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#10243e;font:16px/1.6 system-ui,sans-serif}header,footer{background:#10243e;color:white;padding:24px max(5vw,16px)}header{display:flex;align-items:center;gap:18px;border-bottom:4px solid #c8a45d}h1,p{margin:0 0 12px}h1{font-size:clamp(1.3rem,4vw,2rem)}small{font-size:.65em;color:#e7c982}main{max-width:1100px;margin:auto;padding:28px 5vw}section{background:white;border:1px solid #d5dce4;border-radius:12px;padding:22px;margin-bottom:20px}a{color:#245b91}footer a{color:#e7c982}button,.button{display:inline-block;background:#10243e;color:white;border:0;border-radius:6px;padding:12px 18px;font:inherit;text-decoration:none;cursor:pointer}label{display:block;margin-top:12px}textarea,select{width:100%;padding:12px;font:inherit;border:1px solid #8493a5;border-radius:6px;margin-bottom:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}article{border-top:1px solid #d5dce4;padding:16px 0}.notice{background:#fff5df;padding:12px;border-left:4px solid #c8a45d}summary{cursor:pointer;font-weight:600}details{margin:12px 0}nav a{display:inline-block;margin-right:12px}a:focus-visible,button:focus-visible{outline:3px solid #c8a45d;outline-offset:3px}""", media_type="text/css", headers=HEADERS)
 
 
 @router.get("/portal/icon.svg", include_in_schema=False)
@@ -352,9 +352,50 @@ async def portal_context(request: Request):
     actor = await require_active_user(request, token=session["token"])
     from legal_engine_165 import prepare_context_integrated
     result = await prepare_context_integrated(query, mode, actor, limit=3)
-    return app_page("<section><h2>Contexto recuperado</h2>"
-        "<p>Material sujeto a revisión profesional. No se ha ejecutado generación de respuestas.</p>"
-        "<a href='/portal'>Nueva consulta</a><pre>" + escape(json.dumps(result, ensure_ascii=False, indent=2, default=str)) + "</pre></section>")
+    return app_page(render_context(result, actor))
+
+
+def render_context(result, actor):
+    """Display evidence without treating candidate OCR as certified law."""
+    def e(value):
+        return escape(str(value if value is not None else "—"), quote=True)
+
+    norm = result.get("normative_evidence") or {}
+    juris = result.get("jurisprudential_evidence") or {}
+    knowledge = result.get("knowledge") or {}
+    audit = result.get("legal_audit") or {}
+    admin = actor.get("role") == "admin"
+    parts = ["<section><h2>Contexto recuperado</h2><p>" + e(result.get("query")) +
+             "</p><p>Modo: " + e(result.get("mode")) + "</p>"
+             "<p class='notice'>Material sujeto a revisión profesional. No se ha ejecutado generación de respuestas.</p>"
+             "<a class='button' href='/portal'>Nueva consulta</a></section>",
+             "<section><h2>Fundamentos normativos</h2><p>Estado: " + e(norm.get("status")) + "</p>"]
+    for item in (norm.get("items") or []) + (norm.get("page_candidates") or []):
+        parts.append("<article><h3>" + e(item.get("title") or item.get("instrument_number")) +
+                     "</h3><p>Artículo candidato: " + e(item.get("article")) +
+                     " · Páginas: " + e(item.get("start_page", item.get("page_number"))) +
+                     "–" + e(item.get("end_page", item.get("page_number"))) + "</p>")
+        parts.append("<p class='notice'>Referencia documental: comprobar delimitación, fidelidad y vigencia antes de citar.</p>"
+                     "<p>Artículo verificado: " + ("Sí" if item.get("article_verified") is True else "No") +
+                     " · Fuente oficial verificada: " + ("Sí" if item.get("official_source_verified") is True else "No") +
+                     " · Vigencia verificada: " + ("Sí" if item.get("vigency_verified") is True else "No") + "</p>")
+        parts.append("<details><summary>Texto documental recuperado (puede contener OCR y otros artículos)</summary><pre>" +
+                     e(item.get("text") or item.get("content")) + "</pre><p>Fuente: " + e(item.get("source_url")) + "</p></details></article>")
+    parts.append("</section><section><h2>Jurisprudencia</h2><p>" + e(juris.get("status")) + "</p>")
+    for search in (juris.get("external_search") or {}).get("searches", []):
+        parts.append("<p>" + e(search.get("court")) + ": " + e(search.get("status")) + "</p>")
+    for item in juris.get("items") or []:
+        parts.append("<details><summary>Decisión candidata: " + e(item.get("decision_number") or item.get("number")) +
+                     "</summary><pre>" + e(json.dumps(item, ensure_ascii=False, indent=2, default=str)) + "</pre></details>")
+    parts.append("<p>No se presume búsqueda exhaustiva ni ratio decidendi verificada.</p></section>")
+    parts.append("<section><h2>Conocimiento interno y auditoría</h2><p>Referencias recuperadas: " +
+                 e(knowledge.get("count", 0)) + " · Evidencias: " + e(audit.get("evidence_count", 0)) +
+                 "</p><p>La recuperación no equivale a certificación jurídica.</p>")
+    if admin:
+        parts.append("<details><summary>Información técnica administrativa</summary><pre>" +
+                     e(json.dumps(result, ensure_ascii=False, indent=2, default=str)) + "</pre></details>")
+    parts.append("</section>")
+    return "".join(parts)
 
 
 async def validate_csrf(request: Request, expected: str) -> None:
