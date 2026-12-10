@@ -1,6 +1,8 @@
 
 from __future__ import annotations
 
+import json
+from html import escape
 import base64
 import hashlib
 import os
@@ -247,43 +249,112 @@ async def active_session(request: Request):
     return session
 
 
+APP_HEADERS = {**HEADERS, "Content-Security-Policy":
+    "default-src 'none'; style-src 'self'; img-src 'self'; "
+    "manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}
+
+APP_MODES = {"PROFESIONAL": "Profesional", "DOCENTE": "Docente",
+             "INVESTIGACION": "Investigación", "REVISION": "Revisión",
+             "ADVERSARIAL": "Adversarial"}
+# Reserved extension point: document protection before any external processing.
+DOCUMENT_PROTECTION_ENABLED = False
+
+
+def app_page(body):
+    return HTMLResponse("<!doctype html><html lang='es'><head>"
+        "<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<meta name='theme-color' content='#10243e'><title>ELCOHE-JURIS RD</title>"
+        "<link rel='manifest' href='/portal/manifest.webmanifest'>"
+        "<link rel='stylesheet' href='/portal/app.css'></head><body>"
+        "<header><img src='/portal/icon.svg' alt='' width='64' height='64'>"
+        "<div><h1>ELCOHE-JURIS RD <small>1.6.5</small></h1>"
+        "<p>Inteligencia jurídica con rigor y fundamento</p></div></header>"
+        "<main>" + body + "</main><footer>Elvin C. Herrera Martínez · Abogado y profesor universitario"
+        "<nav><a href='/about'>Acerca de</a> · <a href='/privacy'>Privacidad</a> · "
+        "<a href='/terms'>Términos</a> · <a href='/support'>Soporte</a></nav></footer></body></html>",
+        headers=APP_HEADERS)
+
+
+@router.get("/portal/app.css", include_in_schema=False)
+async def app_css():
+    return Response("""*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#10243e;font:16px/1.6 system-ui,sans-serif}header,footer{background:#10243e;color:white;padding:24px max(5vw,16px)}header{display:flex;align-items:center;gap:18px;border-bottom:4px solid #c8a45d}h1,p{margin:0 0 12px}h1{font-size:clamp(1.3rem,4vw,2rem)}small{font-size:.65em;color:#e7c982}main{max-width:1100px;margin:auto;padding:28px 5vw}section{background:white;border:1px solid #d5dce4;border-radius:12px;padding:22px;margin-bottom:20px}a{color:#245b91}footer a{color:#e7c982}button,.button{display:inline-block;background:#10243e;color:white;border:0;border-radius:6px;padding:12px 18px;font:inherit;text-decoration:none;cursor:pointer}label{display:block;margin-top:12px}textarea,select{width:100%;padding:12px;font:inherit;border:1px solid #8493a5;border-radius:6px;margin-bottom:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}nav a{display:inline-block;margin-right:12px}a:focus-visible,button:focus-visible{outline:3px solid #c8a45d;outline-offset:3px}""", media_type="text/css", headers=HEADERS)
+
+
+@router.get("/portal/icon.svg", include_in_schema=False)
+async def app_icon():
+    return Response("""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><rect width="512" height="512" rx="80" fill="#10243e"/><path d="M80 100H432V412H80Z" fill="none" stroke="#c8a45d" stroke-width="12"/><text x="256" y="300" text-anchor="middle" font-family="sans-serif" font-size="150" font-weight="bold" fill="#e7c982">EJ</text></svg>""", media_type="image/svg+xml", headers=HEADERS)
+
+
+@router.get("/portal/manifest.webmanifest", include_in_schema=False)
+async def app_manifest():
+    return Response(json.dumps({"id":"/portal", "name":"ELCOHE-JURIS RD",
+        "short_name":"ELCOHE-JURIS", "start_url":"/portal", "scope":"/portal",
+        "display":"standalone", "lang":"es", "theme_color":"#10243e",
+        "background_color":"#f3f5f8", "icons":[{"src":"/portal/icon.svg",
+        "sizes":"any", "type":"image/svg+xml", "purpose":"any"}]}),
+        media_type="application/manifest+json", headers=HEADERS)
+
+
 @router.get("/portal", include_in_schema=False)
 async def portal(request: Request):
     session = await active_session(request)
-
     if not session:
-        return HTMLResponse(
-            "<h1>ELCOHE-JURIS RD 1.6.5</h1>"
-            "<p>Portal de investigación jurisprudencial.</p>"
-            "<a href='/auth/login'>Iniciar sesión</a>",
-            headers=HEADERS,
-        )
-
-    csrf = session["csrf"]
+        return app_page("<section><h2>Espacio jurídico dominicano</h2>"
+            "<p>Acceso individual autorizado a investigación y contexto jurídico.</p>"
+            "<a class='button' href='/auth/login'>Iniciar sesión</a></section>")
+    csrf = escape(session["csrf"], quote=True)
+    options = "".join(f"<option value='{key}'>{label}</option>" for key,label in APP_MODES.items())
     admin_action = ""
     if session.get("role") == "admin":
-        admin_action = (
-            "<form method='post' action='/portal/admin/activate-m2m'>"
+        admin_action = ("<form method='post' action='/portal/admin/activate-m2m'>"
             f"<input type='hidden' name='csrf' value='{csrf}'>"
-            "<button type='submit'>Activar cliente M2M</button></form>"
-        )
-
-    return HTMLResponse(
-        "<!doctype html><html lang='es'><meta charset='utf-8'>"
-        "<title>ELCOHE-JURIS RD</title>"
-        "<h1>ELCOHE-JURIS RD 1.6.5</h1>"
-        "<p>Acceso autorizado al portal.</p>"
-        "<p>Sesión jurisprudencial activa.</p>"
-        "<p><a href='/portal/research'>Centro de investigación jurisprudencial</a></p>"
-        "<p><a href='/portal/knowledge'>Gestión del conocimiento jurídico</a></p>"
-        "<p><a href='/portal/validation'>"
-        "Validación funcional</a></p>"
-        f"{admin_action}"
-        "<form method='post' action='/auth/logout'>"
+            "<button>Activar cliente M2M</button></form>")
+    return app_page("<section><h2>Preparar contexto jurídico</h2>"
+        "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. "
+        "La recuperación documental no constituye una respuesta jurídica generada.</p>"
+        "<form method='post' action='/portal/context'>"
         f"<input type='hidden' name='csrf' value='{csrf}'>"
-        "<button>Cerrar sesión</button></form></html>",
-        headers=HEADERS,
-    )
+        f"<label for='mode'>Modo jurídico</label><select id='mode' name='mode'>{options}</select>"
+        "<label for='q'>Consulta</label><textarea id='q' name='q' required minlength='2' maxlength='500' rows='5'></textarea>"
+        "<button>Recuperar contexto</button></form></section>"
+        "<section><h2>Herramientas</h2><nav>"
+        "<a href='/portal/research'>Centro de investigación jurisprudencial</a>"
+        "<a href='/portal/normative'>Biblioteca normativa</a>"
+        "<a href='/portal/knowledge'>Gestión del conocimiento jurídico</a>"
+        "<a href='/portal/validation'>Validación funcional</a></nav></section>"
+        f"{admin_action}<form method='post' action='/auth/logout'>"
+        f"<input type='hidden' name='csrf' value='{csrf}'><button>Cerrar sesión</button></form>")
+
+
+@router.post("/portal/context", include_in_schema=False)
+async def portal_context(request: Request):
+    session = await active_session(request)
+    if not session:
+        raise HTTPException(401, "Sesión requerida.")
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+        raise HTTPException(415, "Formato no admitido.")
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 8192:
+            raise HTTPException(400, "Solicitud demasiado extensa.")
+    try:
+        form = parse_qs(raw.decode(), keep_blank_values=True, max_num_fields=3)
+    except (UnicodeError, ValueError):
+        raise HTTPException(400, "Solicitud inválida.")
+    if set(form) != {"csrf", "mode", "q"} or any(len(v)!=1 for v in form.values()):
+        raise HTTPException(400, "Solicitud inválida.")
+    if not secrets.compare_digest(session["csrf"].encode(), form["csrf"][0].encode()):
+        raise HTTPException(403, "Solicitud no autorizada.")
+    mode, query = form["mode"][0], form["q"][0].strip()
+    if mode not in APP_MODES or not 2 <= len(query) <= 500:
+        raise HTTPException(422, "Consulta o modo inválido.")
+    actor = await require_active_user(request, token=session["token"])
+    from legal_engine_165 import prepare_context_integrated
+    result = await prepare_context_integrated(query, mode, actor, limit=3)
+    return app_page("<section><h2>Contexto recuperado</h2>"
+        "<p>Material sujeto a revisión profesional. No se ha ejecutado generación de respuestas.</p>"
+        "<a href='/portal'>Nueva consulta</a><pre>" + escape(json.dumps(result, ensure_ascii=False, indent=2, default=str)) + "</pre></section>")
 
 
 async def validate_csrf(request: Request, expected: str) -> None:
