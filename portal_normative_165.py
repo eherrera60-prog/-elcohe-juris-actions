@@ -638,7 +638,7 @@ async def normative_search(request: Request):
         raise HTTPException(422, "Consulta inválida.")
 
     result = await run_in_threadpool(
-        registry.retrieve_normative_evidence,
+        registry.retrieve_normative_context,
         query, actor
     )
 
@@ -663,6 +663,23 @@ async def normative_search(request: Request):
             f"{escape(item['document_sha256'])}</small>"
             "</section>"
         )
+
+    for page in result.get("page_candidates", []):
+        body += (
+            "<section><h2>Página documental pendiente de cotejo</h2>"
+            f"<p>{escape(str(page['instrument_type']))} "
+            f"{escape(str(page['instrument_number']))} — página {page['page']}</p>"
+            "<p>No acredita identidad de artículo, vigencia ni aplicabilidad.</p>"
+            f"<pre>{escape(page['text'])}</pre>"
+            f"<small>SHA-256: {escape(page['document_sha256'])}</small>"
+            "</section>"
+        )
+
+    # Las operaciones de revisión requieren una referencia individual.
+    if result["status"] not in {
+        "ARTICLE_CANDIDATE", "ARTICLE_TEXT_REVIEWED", "ARTICLE_TEXT_VERIFIED"
+    } or registry.parse_normative_reference(query) is None:
+        return render(body + "<a href='/portal/normative'>Nueva consulta</a>")
 
     if (
         actor["role"] == "admin"

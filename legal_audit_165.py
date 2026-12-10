@@ -28,6 +28,10 @@ def evidence_identifier(kind, record):
             "reviewed_sha256", "truncated"
         )
 
+    elif kind == "NORMATIVE_PAGE":
+        fields = ("instrument_type", "instrument_number", "version_id",
+                  "document_sha256", "page", "text", "text_truncated")
+
     elif kind == "JURISPRUDENCE":
         fields = (
             "court", "decision_number", "sha256",
@@ -90,6 +94,15 @@ def _build_evidence_catalog_base(context):
                 item.get("vigency_verified") is True,
             "legal_applicability_verified":
                 item.get("legal_applicability_verified") is True
+        })
+
+    for page in context.get("normative_evidence", {}).get("page_candidates", []):
+        add("NORMATIVE_PAGE", page, {
+            "documentary_reference": True,
+            "article_verified": False,
+            "official_source_verified": False,
+            "vigency_verified": False,
+            "legal_applicability_verified": False
         })
 
     jurisprudence = context.get("jurisprudential_evidence",{})

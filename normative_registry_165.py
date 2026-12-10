@@ -409,6 +409,9 @@ def normalize_historical_normative_query(query):
 def recover_normative_page_candidates(query, actor, limit):
     """Recupera paginas sin atribuir identidad de articulo."""
     hits = search_normative_pages(query, actor, limit)
+    instrument_only = bool(MULTI_INSTRUMENT_PATTERN.fullmatch(
+        normalize_historical_normative_query(query).strip()
+    ))
 
     return [
         {
@@ -420,7 +423,8 @@ def recover_normative_page_candidates(query, actor, limit):
             "text": hit["text"][:12000],
             "text_truncated": len(hit["text"]) > 12000,
             "relevance": float(hit["relevance"]),
-            "retrieval_basis": "THEMATIC_PAGE_CANDIDATE",
+            "retrieval_basis": ("INSTRUMENT_PAGE_CANDIDATE"
+                                if instrument_only else "THEMATIC_PAGE_CANDIDATE"),
             "article_verified": False,
             "official_source_verified": False,
             "instrument_identity_verified": False,
@@ -2477,7 +2481,8 @@ def search_normative_pages(query, actor, limit=24):
     thematic_query = MULTI_ARTICLE_PATTERN.sub(" ", thematic_query)
     thematic_query = thematic_query.strip()
 
-    if not thematic_query:
+    instrument_only = bool(filters) and not thematic_query
+    if not thematic_query and not instrument_only:
         return []
 
     with connect_db() as conn:
@@ -2552,9 +2557,9 @@ def search_normative_pages(query, actor, limit=24):
                       (d.instrument_type || ':' ||
                        d.instrument_number) = ANY(%s::text[])
                   )
-                  AND to_tsvector(
+                  AND (%s OR to_tsvector(
                       'spanish',p.prepared_text
-                  ) @@ q.broad_query
+                  ) @@ q.broad_query)
                 ORDER BY relevance DESC,
                          v.id,p.page
                 LIMIT %s
@@ -2564,6 +2569,7 @@ def search_normative_pages(query, actor, limit=24):
                 restricted,
                 not bool(filters),
                 [f"{kind}:{number}" for kind,number in filters],
+                instrument_only,
                 limit
             ))
 
@@ -2591,7 +2597,10 @@ def search_thematic_normative_evidence(
     if type(limit) is not int or not 1 <= limit <= 10:
         raise HTTPException(422, "Límite inválido.")
 
-    hits = search_normative_articles(query,actor,24)
+    instrument_only = bool(MULTI_INSTRUMENT_PATTERN.fullmatch(
+        normalize_historical_normative_query(query).strip()
+    ))
+    hits = [] if instrument_only else search_normative_articles(query,actor,24)
 
     response = {
         "status": "NO_THEMATIC_CANDIDATES",
@@ -2691,7 +2700,9 @@ def search_thematic_normative_evidence(
         if candidates:
             response["page_candidates"] = candidates
             response["status"] = "DOCUMENTARY_PAGE_CANDIDATES_RECOVERED"
-            response["page_retrieval_basis"] = "LEXICAL_FALLBACK"
+            response["page_retrieval_basis"] = (
+                "INSTRUMENT_LOOKUP" if instrument_only else "LEXICAL_FALLBACK"
+            )
             response["article_recovery_complete"] = False
 
     return response
@@ -2796,9 +2807,19 @@ def _retrieve_normative_context_base(query, actor):
             f"{reference['instrument_number']}"
         )
 
-        return retrieve_normative_evidence(
-            canonical,actor
-        )
+        result = retrieve_normative_evidence(canonical, actor)
+        if (result.get("status") == "INSTRUMENT_BOUNDARY_UNDETERMINED"
+                and not result.get("items")
+                and reference["instrument_type"] == "ley"
+                and reference["instrument_number"] in {"834", "845"}):
+            pages = recover_normative_page_candidates(
+                f"Ley {reference['instrument_number']}", actor, 6
+            )
+            if pages:
+                result = {**result, "page_candidates": pages,
+                          "page_retrieval_basis": "INSTRUMENT_LOOKUP_NOT_ARTICLE_MATCH",
+                          "article_recovery_complete": False}
+        return result
 
     if len(parsed["references"]) > 1:
         return retrieve_multiple_normative_evidence(
