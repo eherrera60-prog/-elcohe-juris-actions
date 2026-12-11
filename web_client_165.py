@@ -309,9 +309,10 @@ async def portal(request: Request):
         admin_action = ("<form method='post' action='/portal/admin/activate-m2m'>"
             f"<input type='hidden' name='csrf' value='{csrf}'>"
             "<button>Activar cliente M2M</button></form>")
-    from legal_generation_165 import configured
+    from legal_generation_165 import configured, PUBLIC_TOPICS
     pilot = ("<button name='generate' value='1'>Generar orientación piloto (envío externo autorizado)</button>"
              if session.get("role") == "admin" and configured() else "")
+    topics = ("<details><summary>Consultas habilitadas para orientación externa</summary><ul>" + "".join("<li>" + escape(q) + "</li>" for q in PUBLIC_TOPICS) + "</ul></details>" if pilot else "")
     return app_page("<section><h2>Preparar contexto jurídico</h2>"
         "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. "
         "La recuperación documental no constituye una respuesta jurídica generada.</p>"
@@ -319,7 +320,7 @@ async def portal(request: Request):
         f"<input type='hidden' name='csrf' value='{csrf}'>"
         f"<label for='mode'>Modo jurídico</label><select id='mode' name='mode'>{options}</select>"
         "<label for='q'>Consulta</label><textarea id='q' name='q' required minlength='2' maxlength='500' rows='5'></textarea>"
-        "<button>Recuperar contexto</button>" + pilot + "</form></section>"
+        "<button>Recuperar contexto</button>" + pilot + "</form>" + topics + "</section>"
         "<section><h2>Herramientas</h2><nav>"
         "<a href='/portal/research'>Centro de investigación jurisprudencial</a>"
         "<a href='/portal/normative'>Biblioteca normativa</a>"
@@ -371,15 +372,29 @@ def render_context(result, actor):
     knowledge = result.get("knowledge") or {}
     audit = result.get("legal_audit") or {}
     admin = actor.get("role") == "admin"
+    pilot = result.get("generation_pilot") if admin else None
+    generated = bool(pilot and pilot.get("generation_executed") is True)
+    notice = ("Orientación externa generada; el motor documental no certifica conclusiones." if generated else "No se ha ejecutado generación de respuestas en el motor documental.")
     parts = ["<section><h2>Contexto recuperado</h2><p>" + e(result.get("query")) +
              "</p><p>Modo: " + e(result.get("mode")) + "</p>"
-             "<p class='notice'>Material sujeto a revisión profesional. No se ha ejecutado generación de respuestas en el motor documental.</p>"
+             "<p class='notice'>Material sujeto a revisión profesional. " + notice + "</p>"
              "<a class='button' href='/portal'>Nueva consulta</a></section>",
              "<section><h2>Fundamentos normativos</h2><p>Estado: " + e(norm.get("status")) + "</p>"]
-    pilot = result.get("generation_pilot")
     if pilot and admin:
-        parts.insert(1, "<section><h2>Orientación generativa piloto</h2><p>" + e(pilot.get("status")) +
-                     "</p><p>" + e(pilot.get("text")) + "</p><p>Referencias: " + e(pilot.get("evidence_ids")) +
+        labels = {"PILOT_GENERATED": "Orientación generada", "PILOT_LIMIT": "Límite diario alcanzado",
+                  "PILOT_QUOTA_UNAVAILABLE": "Control de consumo no disponible; no se realizó envío",
+                  "PILOT_QUERY_NOT_ALLOWED": "Consulta no habilitada para envío externo",
+                  "DISABLED": "Generación deshabilitada", "PILOT_FAILED": "No se obtuvo una respuesta válida"}
+        catalog = audit.get("evidence_catalog") or {}
+        refs = []
+        for identifier in pilot.get("evidence_ids") or []:
+            record = (catalog.get(identifier) or {}).get("record") or {}
+            refs.append(e(record.get("title") or "Referencia documental") +
+                        (" · artículo candidato " + e(record["article"]) if record.get("article") else ""))
+        parts.insert(1, "<section><h2>Orientación generativa piloto</h2><p>" +
+                     e(labels.get(pilot.get("status"), "Estado no reconocido")) +
+                     "</p><p>" + e(pilot.get("text") or "") + "</p><p>Referencias: " +
+                     ("; ".join(refs) or "Sin referencias vinculadas") +
                      "</p><p>No certificada; revisión profesional obligatoria.</p></section>")
     for item in (norm.get("items") or []) + (norm.get("page_candidates") or []):
         parts.append("<article><h3>" + e(item.get("title") or item.get("instrument_number")) +
@@ -394,7 +409,7 @@ def render_context(result, actor):
                      e(item.get("text") or item.get("content")) + "</pre><p>Fuente: " + e(item.get("source_url")) + "</p></details></article>")
     parts.append("</section><section><h2>Jurisprudencia</h2><p>" + e(juris.get("status")) + "</p>")
     for search in (juris.get("external_search") or {}).get("searches", []):
-        parts.append("<p>" + e(search.get("court")) + ": " + e(search.get("status")) + "</p>")
+        parts.append("<p>" + e(search.get("court")) + ": " + e(search.get("status")) + (" — No fue posible extraer resultados; no implica ausencia de jurisprudencia." if search.get("status") == "EXTRACTION_FAILED" else "") + "</p>")
     for item in juris.get("items") or []:
         parts.append("<details><summary>Decisión candidata: " + e(item.get("decision_number") or item.get("number")) +
                      "</summary><pre>" + e(json.dumps(item, ensure_ascii=False, indent=2, default=str)) + "</pre></details>")

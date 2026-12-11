@@ -90,3 +90,7 @@ Los proveedores de infraestructura pueden incluir
 Render, Auth0 y servicios de PostgreSQL. Los plazos
 específicos de conservación dependen de la
 configuración y las obligaciones aplicables.
+
+## 11. Orientación generativa piloto
+
+Solo el administrador puede solicitar expresamente el envío de una consulta de un catálogo público y referencias normativas limitadas al proveedor generativo configurado (OpenAI o Anthropic). No se envían documentos del usuario, textos OCR ni conocimiento interno mediante este piloto. El proveedor procesa la solicitud conforme a sus propias condiciones. El contador diario global conserva únicamente la fecha UTC y el número de intentos en PostgreSQL. La orientación no certifica conclusiones jurídicas.
