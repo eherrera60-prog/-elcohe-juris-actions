@@ -1241,14 +1241,51 @@ async def search_scj_candidates(
     from scj_query_strategy_165 import build_scj_query_plan
 
     deadline = asyncio.get_running_loop().time() + 35
+    primary_error = None
     try:
         original = await asyncio.wait_for(
             _search_scj_single_query(q, chamber, matter, year_from, year_to, limit),
             timeout=25,
         )
     except asyncio.TimeoutError:
-        return {"query": q, "status": "TIMEOUT", "search_executed": False,
-                "results": [], "review_required": True}
+        original = {"query": q, "status": "TIMEOUT", "search_executed": False,
+                    "results": [], "review_required": True}
+    except HTTPException as exc:
+        if exc.status_code < 500:
+            raise
+        primary_error = exc
+        original = {"query": q, "status": "ACCESS_FAILED", "search_executed": False,
+                    "results": [], "review_required": True}
+
+    # Reserve the remaining budget for the existing institutional archive.
+    # Its search does not implement the primary portal's filters.
+    if (original.get("status") in {"TIMEOUT", "ACCESS_FAILED", "EXTRACTION_FAILED"}
+            and not original.get("results") and not original.get("archive_search")
+            and not any((chamber, matter, year_from, year_to))):
+        from app import allowed_host, validate_official_url, canonical_scj_identifier
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining > 0:
+            try:
+                archive = await asyncio.wait_for(
+                    _search_scj_official_archive(q, allowed_host, validate_official_url),
+                    timeout=remaining)
+                candidates = archive.get("results", [])
+                identifier = canonical_scj_identifier(q)
+                if identifier:
+                    candidates = [item for item in candidates if canonical_scj_identifier(item.get("decision_number") or "") == identifier]
+                if candidates:
+                    return {**original, **archive, "query": q,
+                            "status": "CANDIDATES_FOUND", "results": candidates[:limit],
+                            "primary_search": original, "review_required": True}
+                original = {**original, "archive_search": {
+                    "status": archive.get("status"),
+                    "search_executed": archive.get("search_executed", False),
+                    "search_url": archive.get("search_url"),
+                }}
+            except (asyncio.TimeoutError, HTTPException, httpx.HTTPError):
+                original = {**original, "archive_search": {"status": "INCOMPLETE"}}
+    if primary_error is not None:
+        raise primary_error
 
     plan = build_scj_query_plan(q)
 

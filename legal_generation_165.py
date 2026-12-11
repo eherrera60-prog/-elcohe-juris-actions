@@ -154,7 +154,7 @@ def draft_evidence_payload(context):
         items.append({'id': identifier, 'title': title, 'article_candidate': article,
                       'verified': False, 'reference_kind': 'PUBLIC_SEARCH_HINT',
                       'notice': 'Referencia pública temática para cotejo; no acredita recuperación, texto, vigencia ni aplicabilidad.'})
-    # These extracts originate only in the independent, pinned public fetch.
+    # These extracts originate only in the independent institutional fetch.
     extracts = context.get('public_document_extracts', [])[:3]
     if extracts:
         items = [item for item in items if not any(

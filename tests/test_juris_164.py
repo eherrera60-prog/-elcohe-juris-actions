@@ -810,7 +810,8 @@ class ScjSearchParsingTests(unittest.TestCase):
             def stream(self, method, url, **kwargs):
                 return FakeResponse()
 
-        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient):
+        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient), \
+             patch("juris_164._search_scj_official_archive", new=AsyncMock(return_value={"status": "ACCESS_FAILED", "results": [], "search_executed": False})):
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(search_scj_candidates("consulta"))
         self.assertEqual(raised.exception.detail["status"], "ACCESS_FAILED")
@@ -846,7 +847,8 @@ class ScjSearchParsingTests(unittest.TestCase):
             def stream(self, method, url, **kwargs):
                 return FakeResponse()
 
-        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient):
+        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient), \
+             patch("juris_164._search_scj_official_archive", new=AsyncMock(return_value={"status": "ACCESS_FAILED", "results": [], "search_executed": False})):
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(search_scj_candidates("consulta"))
         self.assertEqual(raised.exception.detail["status"], "ACCESS_FAILED")
@@ -867,7 +869,8 @@ class ScjSearchParsingTests(unittest.TestCase):
             def stream(self, method, url, **kwargs):
                 raise httpx.ReadTimeout("portal timed out")
 
-        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient):
+        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient), \
+             patch("juris_164._search_scj_official_archive", new=AsyncMock(return_value={"status": "ACCESS_FAILED", "results": [], "search_executed": False})):
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(search_scj_candidates("consulta"))
         self.assertEqual(raised.exception.detail["status"], "ACCESS_FAILED")
@@ -2024,7 +2027,8 @@ dicta la siguiente sentencia.
                     return FakeResponse(portal, "text/html")
                 return FakeResponse(response_body, "application/json")
 
-        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient):
+        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient), \
+             patch("juris_164._search_scj_official_archive", new=AsyncMock(return_value={"status": "ACCESS_FAILED", "results": [], "search_executed": False})):
             result = asyncio.run(search_scj_candidates("consulta", limit=3))
         self.assertEqual(result["status"], "EXTRACTION_FAILED")
         self.assertTrue(result["search_executed"])
@@ -2045,7 +2049,8 @@ dicta la siguiente sentencia.
             def stream(self, method, url, **kwargs):
                 raise httpx.ConnectError("connection refused")
 
-        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient):
+        with patch("app.validate_official_url"), patch("juris_164.httpx.AsyncClient", FakeClient), \
+             patch("juris_164._search_scj_official_archive", new=AsyncMock(return_value={"status": "ACCESS_FAILED", "results": [], "search_executed": False})):
             with self.assertRaises(HTTPException) as raised:
                 asyncio.run(search_scj_candidates("consulta"))
         self.assertEqual(raised.exception.status_code, 502)

@@ -92,12 +92,16 @@ def test_access_failure_does_not_expand():
             "status": "ACCESS_FAILED",
             "results": [],
         }),
-    ) as search:
+    ) as search, patch(
+        "juris_164._search_scj_official_archive",
+        new=AsyncMock(return_value={"status": "ACCESS_FAILED", "results": []}),
+    ) as archive:
         result = asyncio.run(search_scj_candidates(
             "Responsabilidad civil por cosas inanimadas"
         ))
 
     assert search.await_count == 1
+    assert archive.await_count == 1
     assert result["status"] == "ACCESS_FAILED"
 
 

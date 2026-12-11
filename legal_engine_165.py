@@ -866,4 +866,5 @@ def external_search_required(query, enriched, usable):
             for item in enriched
         )
 
-    return len(usable) < 2
+    # Thematic research also contrasts already recovered local decisions.
+    return True

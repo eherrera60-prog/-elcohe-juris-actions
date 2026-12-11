@@ -20,6 +20,9 @@ def test_scj_initial_timeout_is_not_no_results(monkeypatch):
     async def timeout(*args, **kwargs):
         raise asyncio.TimeoutError
     monkeypatch.setattr(j, '_search_scj_single_query', timeout)
+    async def archive(*args):
+        return {'status': 'NO_RESULTS_CONFIRMED', 'results': [], 'search_executed': True}
+    monkeypatch.setattr(j, '_search_scj_official_archive', archive)
     result = asyncio.run(j.search_scj_candidates('responsabilidad civil'))
     assert result['status'] == 'TIMEOUT'
     assert result['search_executed'] is False
