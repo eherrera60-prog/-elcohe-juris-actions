@@ -17,6 +17,17 @@ PUBLIC_TOPICS = (
 )
 
 
+def canonical_public_topic(query):
+    """Match only complete approved topics; never forward arbitrary user text."""
+    import unicodedata
+    def key(value):
+        value = unicodedata.normalize('NFC', value).casefold()
+        return ' '.join(value.split()).rstrip('.').rstrip()
+    if not isinstance(query, str):
+        return None
+    return next((topic for topic in PUBLIC_TOPICS if key(topic) == key(query)), None)
+
+
 def reserve_attempt():
     from auth_access import connect_db
     # One atomic global quota, UTC, shared across workers and restarts.
@@ -130,9 +141,10 @@ def validate_output(output, evidence, *, draft=False):
 async def generate_pilot(context, actor, consent=False, *, draft=False):
     if not consent or not configured() or (not can_generate_draft(actor) if draft else actor.get('role') != 'admin'):
         return {'status': 'DISABLED', 'generation_executed': False}
-    query = context.get('query')
-    if query not in PUBLIC_TOPICS:
+    query = canonical_public_topic(context.get('query'))
+    if query is None:
         return {'status': 'PILOT_QUERY_NOT_ALLOWED', 'generation_executed': False}
+    context = {**context, 'query': query}
     from legal_engine_165 import MODES, COMMON_RULES
     mode = context.get('mode', 'PROFESIONAL')
     if mode not in MODES:

@@ -261,7 +261,7 @@ APP_MODES = {"PROFESIONAL": "Profesional", "DOCENTE": "Docente",
 DOCUMENT_PROTECTION_ENABLED = False
 
 
-def app_page(body):
+def app_page(body, status_code=200):
     return HTMLResponse("<!doctype html><html lang='es'><head>"
         "<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<meta name='theme-color' content='#10243e'><title>ELCOHE-JURIS RD</title>"
@@ -273,7 +273,7 @@ def app_page(body):
         "<main>" + body + "</main><footer>Elvin C. Herrera Martínez · Abogado y profesor universitario"
         "<nav><a href='/about'>Acerca de</a> · <a href='/privacy'>Privacidad</a> · "
         "<a href='/terms'>Términos</a> · <a href='/support'>Soporte</a></nav></footer></body></html>",
-        headers=APP_HEADERS)
+        headers=APP_HEADERS, status_code=status_code)
 
 
 @router.get("/portal/app.css", include_in_schema=False)
@@ -359,11 +359,17 @@ async def portal_context(request: Request):
     from legal_engine_165 import prepare_context_integrated
     draft = form.get("generate") == ["2"]
     if draft:
-        from legal_generation_165 import can_generate_draft, PUBLIC_TOPICS
+        from legal_generation_165 import can_generate_draft, canonical_public_topic, PUBLIC_TOPICS
         if not can_generate_draft(actor):
             raise HTTPException(403, "Generación no autorizada.")
-        if query not in PUBLIC_TOPICS:
-            raise HTTPException(422, "Tema público no habilitado.")
+        canonical = canonical_public_topic(query)
+        if canonical is None:
+            return app_page("<section><h2>Tema público no habilitado</h2>"
+                "<p>No se realizó envío externo. Puede recuperar contexto de cualquier consulta válida "
+                "o elegir uno de los temas autorizados para generación:</p><ul>" +
+                "".join("<li>" + escape(topic) + "</li>" for topic in PUBLIC_TOPICS) +
+                "</ul><a class='button' href='/portal'>Nueva consulta</a></section>", status_code=422)
+        query = canonical
     # For external drafts, retrieve only GENERAL evidence, even for administrators.
     retrieval_actor = {**actor, "role": "user", "knowledge_read_restricted": False} if draft else actor
     result = await prepare_context_integrated(query, mode, actor, limit=3)
@@ -409,7 +415,9 @@ def render_context(result, actor):
                   ("Fecha de decisión informada", candidate.get("date") or candidate.get("decision_date")),
                   ("Expediente", candidate.get("case_number")),
                   ("Boletín judicial", candidate.get("bulletin_number") or candidate.get("bulletin")),
-                  ("Página", candidate.get("page"))]
+                  ("Página", candidate.get("page")),
+                  ("Título de la fuente", candidate.get("discovery_title")),
+                  ("Número original informado", candidate.get("reported_decision_number"))]
         number = candidate.get("decision_number") or candidate.get("number")
         out = "<article><p>Decisión candidata: " + e(candidate.get("court")) + " · " + e(number) + "</p>"
         for label, value in fields:
