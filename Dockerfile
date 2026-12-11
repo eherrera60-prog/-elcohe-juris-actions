@@ -14,4 +14,8 @@ COPY normative_import_mcp_165.py ./
 COPY normative_ocr_165.py ./
 COPY normative_historical_165.py normative_historical_portal_165.py normative_provenance_165.py ./
 ENV PORT=8000
+COPY public_normative_bridge_165.py /app/public_normative_bridge_165.py
+COPY public_juris_bridge_165.py /app/public_juris_bridge_165.py
+COPY public_legislative_sources_165.py /app/public_legislative_sources_165.py
+
 CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]
