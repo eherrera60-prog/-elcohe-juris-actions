@@ -489,7 +489,7 @@ def render_context(result, actor):
                      e(labels.get(pilot.get("status"), "Estado no reconocido")) + (" · Código: " + e(pilot["failure_reason"]) if admin and pilot.get("failure_reason") else "") +
                      "</p><div class='generated'>" + e(answer) + "</div><p>Referencias: " +
                      ("; ".join(refs) or "Sin referencias vinculadas") +
-                     "</p>" + local_refs + "<p>No certificada; revisión profesional obligatoria.</p></section>")
+                     "</p>" + ("<p>Cotejo literal de referencias: " + e((pilot.get("documentary_audit") or {}).get("status", "REVIEW_REQUIRED")) + ". No equivale a auditoría semántica.</p>" if generated else "") + local_refs + "<p>No certificada; revisión profesional obligatoria.</p></section>")
     if norm.get("thematic_reference_hint"):
         parts.append("<p>Referencia prioritaria para cotejo: " + e(norm["thematic_reference_hint"]) + "</p>")
     article_groups = {}

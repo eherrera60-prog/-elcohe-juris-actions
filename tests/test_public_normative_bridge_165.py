@@ -32,4 +32,8 @@ def test_public_fetch_failure(monkeypatch):
         return {'status': 'SOURCE_ACCESS_FAILED'}
     monkeypatch.setattr(b, 'recover_document', recover)
     assert asyncio.run(b.recover_public_articles(QUERY)) == []
+    import public_legislative_sources_165 as legislative
+    async def empty_catalog(*args):
+        return []
+    monkeypatch.setattr(legislative, 'discover', empty_catalog)
     assert asyncio.run(b.recover_public_articles('Artículo 1 de la Ley 834-78.')) == []

@@ -52,7 +52,11 @@ async def recover_public_articles(query):
     reference = named_normative_reference(route['reference'] if route else query) or {}
     refs = reference.get('references', [])
     if reference.get('association_review_required') or not refs:
-        return []
+        from public_legislative_sources_165 import recover_numbered_law
+        try:
+            return await asyncio.wait_for(recover_numbered_law(query), 25)
+        except asyncio.TimeoutError:
+            return []
     identity = refs[0]['instrument_identity']
     if identity not in PUBLIC_EDITIONS or any(r['instrument_identity'] != identity for r in refs):
         return []
