@@ -88,6 +88,48 @@ def legal_route(query):
     return {"search": search, "reference": reference, "title": title, "article": article}
 
 
+
+def bounded_jurisprudence_query(query, max_length=240):
+    """Prepare a bounded search without changing the original legal issue."""
+    original = " ".join(query.split())
+
+    if len(original) <= max_length:
+        return original
+
+    folded = fold_text(original)
+    matches = []
+
+    for triggers, search, reference, title, article in LEGAL_ROUTES:
+        if any(
+            re.search(r"\b" + re.escape(fold_text(t)) + r"\b", folded)
+            for t in triggers
+        ):
+            if search not in matches:
+                matches.append(search)
+
+    # Preserve explicit statutory references when shortening.
+    references = re.findall(
+        r"\bley\s+(?:num\.?\s*)?\d+(?:-\d+|\s+de\s+\d{4})?",
+        folded
+    )
+
+    if matches:
+        terms = list(dict.fromkeys(matches + references))
+        candidate = " ".join(terms)
+        if 2 <= len(candidate) <= max_length:
+            return candidate
+
+    # Unknown or mixed issues: retain complete words within the budget.
+    words = []
+    for word in original.split():
+        candidate = " ".join(words + [word])
+        if len(candidate) > max_length:
+            break
+        words.append(word)
+
+    return " ".join(words)
+
+
 def build_scj_query_plan(query):
     from app import canonical_scj_identifier
 

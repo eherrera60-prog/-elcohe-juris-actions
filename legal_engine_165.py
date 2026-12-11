@@ -419,6 +419,16 @@ async def search_external_jurisprudence(query,limit=3):
                 "results": []
             }
 
+        except ValueError:
+            return {
+                "court": court,
+                "status": "QUERY_REJECTED",
+                "search_executed": False,
+                "original_legal_issue": query,
+                "effective_query": search_query,
+                "results": []
+            }
+
         except HTTPException as exc:
             return {
                 "court": court,
@@ -429,9 +439,15 @@ async def search_external_jurisprudence(query,limit=3):
             }
 
     identity = explicit_decision_identity(query)
-    from scj_query_strategy_165 import legal_route
+    from scj_query_strategy_165 import (
+        legal_route, bounded_jurisprudence_query
+    )
     route = legal_route(query) if identity is None else None
-    search_query = route["search"] if route else query
+    search_query = (
+        route["search"] if route else
+        bounded_jurisprudence_query(query)
+        if identity is None else identity[1]
+    )
     operations = []
 
     if identity is None or identity[0] == "TC":
