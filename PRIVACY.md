@@ -94,3 +94,5 @@ configuración y las obligaciones aplicables.
 ## 11. Orientación generativa piloto
 
 Solo el administrador puede solicitar expresamente el envío de una consulta de un catálogo público y referencias normativas limitadas al proveedor generativo configurado (OpenAI o Anthropic). No se envían documentos del usuario, textos OCR ni conocimiento interno mediante este piloto. El proveedor procesa la solicitud conforme a sus propias condiciones. El contador diario global conserva únicamente la fecha UTC y el número de intentos en PostgreSQL. La orientación no certifica conclusiones jurídicas.
+
+El borrador conceptual permite al administrador y a usuarios activos expresamente habilitados solicitar generación sobre el mismo catálogo público. Solo se incorporan textos normativos de acceso GENERAL con indicadores de artículo, fuente oficial y vigencia verificados; no se envían consultas libres, documentos personales ni conocimiento interno. Comparte el límite global de intentos del piloto. El borrador no constituye certificación jurídica.
