@@ -316,7 +316,7 @@ async def portal(request: Request):
     draft = ("<button name='generate' value='2'>Generar borrador conceptual (envío externo autorizado)</button>" if can_generate_draft(session) else "")
     topics = ("<details><summary>Consultas habilitadas para orientación externa</summary><ul>" + "".join("<li>" + escape(q) + "</li>" for q in PUBLIC_TOPICS) + "</ul></details>" if pilot or draft else "")
     return app_page("<section><h2>Preparar contexto jurídico</h2>"
-        "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. Al elegir generación externa autoriza el envío de la consulta pública al proveedor; no introduzca expedientes reales. "
+        "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. Al elegir generación externa autoriza el envío de la consulta pública y extractos de documentos judiciales públicos al proveedor; no introduzca expedientes reales. "
         "La recuperación documental no constituye una respuesta jurídica generada.</p>"
         "<form method='post' action='/portal/context'>"
         f"<input type='hidden' name='csrf' value='{csrf}'>"
@@ -382,6 +382,8 @@ async def portal_context(request: Request):
         public_context = {"query": query, "mode": mode,
                           "normative_evidence": await asyncio.to_thread(safe_normative_evidence, query, retrieval_actor),
                           "public_jurisprudence_candidates": ((result.get("jurisprudential_evidence") or {}).get("external_search") or {}).get("candidates", [])}
+        from public_juris_bridge_165 import public_judicial_extracts
+        public_context["public_judicial_extracts"] = public_judicial_extracts((result.get("jurisprudential_evidence") or {}).get("verified_external_documents", []))
         from public_normative_bridge_165 import recover_public_articles
         public_context["public_document_extracts"] = await recover_public_articles(query)
         public_context["legal_audit"] = prepare_audit(public_context)
@@ -389,7 +391,7 @@ async def portal_context(request: Request):
         # Resolve outbound IDs against the exact catalog used for the request.
         from legal_generation_165 import draft_evidence_payload
         result["generation_pilot"]["reference_metadata"] = [
-            {k: v for k, v in item.items() if k in {"id", "title", "article", "article_candidate", "verified", "reference_kind", "source_url", "start_page", "end_page"}}
+            {k: v for k, v in item.items() if k in {"id", "title", "article", "article_candidate", "verified", "reference_kind", "source_url", "start_page", "end_page", "public_bytes_matched"}}
             for item in draft_evidence_payload(public_context)
             if item["id"] in result["generation_pilot"].get("evidence_ids", [])
         ]
@@ -466,7 +468,7 @@ def render_context(result, actor):
         if pilot.get("draft"):
             refs = [e(r.get("title") or "Referencia documental") + (" · artículo " +
                     e(r.get("article") or r.get("article_candidate")) if r.get("article") or r.get("article_candidate") else "") +
-                    (" · pista pública para cotejo (no evidencia documental)" if r.get("reference_kind") == "PUBLIC_SEARCH_HINT" else " · PDF institucional cotejado por huella; vigencia pendiente · página " + e(r.get("start_page")) + " · " + e(r.get("source_url")) if r.get("reference_kind") == "PUBLIC_DOCUMENT_EXTRACT" else " · texto verificado documentalmente" if r.get("verified") else " · candidato para cotejo")
+                    (" · pista pública para cotejo (no evidencia documental)" if r.get("reference_kind") == "PUBLIC_SEARCH_HINT" else (" · PDF institucional cotejado por huella" if r.get("public_bytes_matched") else " · PDF institucional recuperado; edición sin cotejo") + "; vigencia pendiente · página " + e(r.get("start_page")) + " · " + e(r.get("source_url")) if r.get("reference_kind") == "PUBLIC_DOCUMENT_EXTRACT" else " · pasaje de PDF judicial oficial; autoría y ratio pendientes · página " + e(r.get("start_page")) + " · " + e(r.get("source_url")) if r.get("reference_kind") == "PUBLIC_JUDICIAL_EXTRACT" else " · texto verificado documentalmente" if r.get("verified") else " · candidato para cotejo")
                     for r in pilot.get("reference_metadata", [])]
         local_refs = ""
         if pilot.get("draft") and generated:
