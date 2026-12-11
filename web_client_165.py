@@ -380,7 +380,7 @@ async def portal_context(request: Request):
         # Resolve outbound IDs against the exact catalog used for the request.
         from legal_generation_165 import draft_evidence_payload
         result["generation_pilot"]["reference_metadata"] = [
-            {k: v for k, v in item.items() if k in {"id", "title", "article", "article_candidate", "verified"}}
+            {k: v for k, v in item.items() if k in {"id", "title", "article", "article_candidate", "verified", "reference_kind"}}
             for item in draft_evidence_payload(public_context)
             if item["id"] in result["generation_pilot"].get("evidence_ids", [])
         ]
@@ -455,7 +455,7 @@ def render_context(result, actor):
         if pilot.get("draft"):
             refs = [e(r.get("title") or "Referencia documental") + " · artículo " +
                     e(r.get("article") or r.get("article_candidate")) +
-                    (" · texto verificado documentalmente" if r.get("verified") else " · candidato para cotejo")
+                    (" · pista pública para cotejo (no evidencia documental)" if r.get("reference_kind") == "PUBLIC_SEARCH_HINT" else " · texto verificado documentalmente" if r.get("verified") else " · candidato para cotejo")
                     for r in pilot.get("reference_metadata", [])]
         local_refs = ""
         if pilot.get("draft") and generated:

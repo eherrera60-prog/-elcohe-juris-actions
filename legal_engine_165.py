@@ -398,7 +398,7 @@ async def search_external_jurisprudence(query,limit=3):
     async def bounded(court,operation):
         try:
             result = await asyncio.wait_for(
-                operation,timeout=18
+                operation,timeout=40 if court == "SCJ" else 18
             )
             return {
                 "court": court,

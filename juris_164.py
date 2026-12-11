@@ -1240,9 +1240,15 @@ async def search_scj_candidates(
     import asyncio
     from scj_query_strategy_165 import build_scj_query_plan
 
-    original = await _search_scj_single_query(
-        q, chamber, matter, year_from, year_to, limit
-    )
+    deadline = asyncio.get_running_loop().time() + 35
+    try:
+        original = await asyncio.wait_for(
+            _search_scj_single_query(q, chamber, matter, year_from, year_to, limit),
+            timeout=25,
+        )
+    except asyncio.TimeoutError:
+        return {"query": q, "status": "TIMEOUT", "search_executed": False,
+                "results": [], "review_required": True}
 
     plan = build_scj_query_plan(q)
 
@@ -1272,12 +1278,11 @@ async def search_scj_candidates(
 
     # Máximo dos consultas adicionales.
     # Presupuesto temporal compartido: 35 segundos.
-    deadline = asyncio.get_running_loop().time() + 35
-
     for variant in plan["queries"][1:3]:
         remaining = deadline - asyncio.get_running_loop().time()
 
         if remaining <= 0:
+            attempts.append({"query": variant, "status": "TIMEOUT"})
             break
 
         try:
