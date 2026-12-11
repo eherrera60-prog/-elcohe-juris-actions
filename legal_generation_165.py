@@ -28,16 +28,44 @@ def canonical_public_topic(query):
     return next((topic for topic in PUBLIC_TOPICS if key(topic) == key(query)), None)
 
 
+def daily_limit():
+    value = int(os.getenv('ELCOHE_GENERATION_DAILY_LIMIT', '5'))
+    if not 1 <= value <= 100:
+        raise ValueError('Invalid generation quota')
+    return value
+
+
+def approved_query(query, actor, *, draft=False):
+    canonical = canonical_public_topic(query)
+    if canonical is not None:
+        return canonical
+    # Explicit administrator opt-in for abstract public questions. Not anonymization.
+    if (draft and actor.get('role') == 'admin'
+            and os.getenv('ELCOHE_GENERATION_OPEN_PUBLIC') == '1'
+            and isinstance(query, str) and 2 <= len(query.strip()) <= 500
+            and all(c.isprintable() or c in '\n\t' for c in query)):
+        return query.strip()
+    return None
+
+
 def reserve_attempt():
     from auth_access import connect_db
     # One atomic global quota, UTC, shared across workers and restarts.
+    limit = daily_limit()
     with connect_db() as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS elcohe_generation_daily (
             day DATE PRIMARY KEY, attempts INTEGER NOT NULL CHECK (attempts BETWEEN 1 AND 5))""")
+        if limit > 5:
+            # Serialize schema expansion with reservations; preserve all counters.
+            conn.execute("LOCK TABLE elcohe_generation_daily IN ACCESS EXCLUSIVE MODE")
+            conn.execute("""ALTER TABLE elcohe_generation_daily
+                DROP CONSTRAINT IF EXISTS elcohe_generation_daily_attempts_check""")
+            conn.execute("""ALTER TABLE elcohe_generation_daily
+                ADD CONSTRAINT elcohe_generation_daily_attempts_check CHECK (attempts BETWEEN 1 AND 100)""")
         row = conn.execute("""INSERT INTO elcohe_generation_daily(day, attempts)
             VALUES ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date, 1)
             ON CONFLICT (day) DO UPDATE SET attempts = elcohe_generation_daily.attempts + 1
-            WHERE elcohe_generation_daily.attempts < 5 RETURNING attempts""").fetchone()
+            WHERE elcohe_generation_daily.attempts < %s RETURNING attempts""", (limit,)).fetchone()
     return row is not None
 
 
@@ -118,6 +146,23 @@ def draft_evidence_payload(context):
         items.append({'id': identifier, 'title': title, 'article_candidate': article,
                       'verified': False, 'reference_kind': 'PUBLIC_SEARCH_HINT',
                       'notice': 'Referencia pública temática para cotejo; no acredita recuperación, texto, vigencia ni aplicabilidad.'})
+    # Only public search metadata, never party names, raw passages or private records.
+    import re
+    for candidate in context.get('public_jurisprudence_candidates', [])[:3]:
+        court = candidate.get('court')
+        number = candidate.get('decision_number')
+        date = str(candidate.get('date') or candidate.get('decision_date') or '')[:10]
+        if court not in {'SCJ', 'TC'} or not isinstance(number, str) or not re.fullmatch(r'[A-ZÁÚÉÍÓÑ0-9/ .-]{1,50}', number.upper()):
+            continue
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
+            continue
+        import hashlib
+        identifier = 'PUBLIC-JURIS-' + hashlib.sha256(f'{court}|{number}|{date}'.encode()).hexdigest()[:24]
+        if any(item['id'] == identifier for item in items):
+            continue
+        items.append({'id': identifier, 'title': f'{court} · {number} · {date}',
+                      'verified': False, 'reference_kind': 'PUBLIC_JURIS_CANDIDATE',
+                      'notice': 'Decisión candidata; identidad, pertinencia y ratio no verificadas.'})
     return items
 
 
@@ -141,7 +186,7 @@ def validate_output(output, evidence, *, draft=False):
 async def generate_pilot(context, actor, consent=False, *, draft=False):
     if not consent or not configured() or (not can_generate_draft(actor) if draft else actor.get('role') != 'admin'):
         return {'status': 'DISABLED', 'generation_executed': False}
-    query = canonical_public_topic(context.get('query'))
+    query = approved_query(context.get('query'), actor, draft=draft)
     if query is None:
         return {'status': 'PILOT_QUERY_NOT_ALLOWED', 'generation_executed': False}
     context = {**context, 'query': query}

@@ -316,7 +316,7 @@ async def portal(request: Request):
     draft = ("<button name='generate' value='2'>Generar borrador conceptual (envío externo autorizado)</button>" if can_generate_draft(session) else "")
     topics = ("<details><summary>Consultas habilitadas para orientación externa</summary><ul>" + "".join("<li>" + escape(q) + "</li>" for q in PUBLIC_TOPICS) + "</ul></details>" if pilot or draft else "")
     return app_page("<section><h2>Preparar contexto jurídico</h2>"
-        "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. "
+        "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. Al elegir generación externa autoriza el envío de la consulta pública al proveedor; no introduzca expedientes reales. "
         "La recuperación documental no constituye una respuesta jurídica generada.</p>"
         "<form method='post' action='/portal/context'>"
         f"<input type='hidden' name='csrf' value='{csrf}'>"
@@ -359,10 +359,10 @@ async def portal_context(request: Request):
     from legal_engine_165 import prepare_context_integrated
     draft = form.get("generate") == ["2"]
     if draft:
-        from legal_generation_165 import can_generate_draft, canonical_public_topic, PUBLIC_TOPICS
+        from legal_generation_165 import can_generate_draft, approved_query, PUBLIC_TOPICS
         if not can_generate_draft(actor):
             raise HTTPException(403, "Generación no autorizada.")
-        canonical = canonical_public_topic(query)
+        canonical = approved_query(query, actor, draft=True)
         if canonical is None:
             return app_page("<section><h2>Tema público no habilitado</h2>"
                 "<p>No se realizó envío externo. Puede recuperar contexto de cualquier consulta válida "
@@ -380,7 +380,8 @@ async def portal_context(request: Request):
         from legal_engine_165 import safe_normative_evidence
         from legal_audit_165 import prepare_audit
         public_context = {"query": query, "mode": mode,
-                          "normative_evidence": await asyncio.to_thread(safe_normative_evidence, query, retrieval_actor)}
+                          "normative_evidence": await asyncio.to_thread(safe_normative_evidence, query, retrieval_actor),
+                          "public_jurisprudence_candidates": ((result.get("jurisprudential_evidence") or {}).get("external_search") or {}).get("candidates", [])}
         public_context["legal_audit"] = prepare_audit(public_context)
         result["generation_pilot"] = await generate_pilot(public_context, actor, consent=True, draft=True)
         # Resolve outbound IDs against the exact catalog used for the request.
@@ -461,8 +462,8 @@ def render_context(result, actor):
             refs.append(e(record.get("title") or "Referencia documental") +
                         (" · artículo candidato " + e(record["article"]) if record.get("article") else ""))
         if pilot.get("draft"):
-            refs = [e(r.get("title") or "Referencia documental") + " · artículo " +
-                    e(r.get("article") or r.get("article_candidate")) +
+            refs = [e(r.get("title") or "Referencia documental") + (" · artículo " +
+                    e(r.get("article") or r.get("article_candidate")) if r.get("article") or r.get("article_candidate") else "") +
                     (" · pista pública para cotejo (no evidencia documental)" if r.get("reference_kind") == "PUBLIC_SEARCH_HINT" else " · texto verificado documentalmente" if r.get("verified") else " · candidato para cotejo")
                     for r in pilot.get("reference_metadata", [])]
         local_refs = ""
@@ -471,7 +472,7 @@ def render_context(result, actor):
             for item in norm.get("items", []):
                 local_refs += "<p>" + e(item.get("title")) + " · artículo " + e(item.get("article")) + " · evidencia documental; revisar verificación abajo.</p>"
             local_refs += "<p>Conocimiento interno: " + e(knowledge.get("count", 0)) + " referencias. Consulte las decisiones candidatas en Jurisprudencia. No se presume que el proveedor haya utilizado estas referencias.</p>"
-        parts.insert(1, "<section><h2>" + ("Borrador conceptual sujeto a verificación" if pilot.get("draft") else "Orientación generativa piloto") + "</h2><p>" +
+        parts.insert(1, "<section><h2>" + ("Estado de generación" if not generated else "Borrador conceptual sujeto a verificación" if pilot.get("draft") else "Orientación generativa piloto") + "</h2><p>" +
                      e(labels.get(pilot.get("status"), "Estado no reconocido")) + (" · Código: " + e(pilot["failure_reason"]) if admin and pilot.get("failure_reason") else "") +
                      "</p><div class='generated'>" + e(pilot.get("text") or "") + "</div><p>Referencias: " +
                      ("; ".join(refs) or "Sin referencias vinculadas") +
