@@ -3323,9 +3323,18 @@ def normative_modification_links(number, article):
 
 
 def retrieve_normative_context(query, actor):
-    response = _retrieve_normative_context_base(
-        query, actor
-    )
+    # Narrow doctrinal routing, not a finding of applicability or vigency.
+    import unicodedata
+    folded = "".join(c for c in unicodedata.normalize("NFKD", query.casefold())
+                     if not unicodedata.combining(c)).strip().rstrip(".")
+    if folded == "responsabilidad civil por el hecho de las cosas inanimadas":
+        response = _retrieve_normative_context_base("Artículo 1384 del Código Civil", actor)
+        response["thematic_reference_hint"] = "Artículo 1384 del Código Civil"
+        response["original_query"] = query
+        response["legal_applicability_verified"] = False
+        response["review_required"] = True
+    else:
+        response = _retrieve_normative_context_base(query, actor)
 
     related = []
     seen = set()

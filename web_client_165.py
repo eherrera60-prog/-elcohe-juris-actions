@@ -278,7 +278,7 @@ def app_page(body):
 
 @router.get("/portal/app.css", include_in_schema=False)
 async def app_css():
-    return Response("""*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#10243e;font:16px/1.6 system-ui,sans-serif}header,footer{background:#10243e;color:white;padding:24px max(5vw,16px)}header{display:flex;align-items:center;gap:18px;border-bottom:4px solid #c8a45d}h1,p{margin:0 0 12px}h1{font-size:clamp(1.3rem,4vw,2rem)}small{font-size:.65em;color:#e7c982}main{max-width:1100px;margin:auto;padding:28px 5vw}section{background:white;border:1px solid #d5dce4;border-radius:12px;padding:22px;margin-bottom:20px}a{color:#245b91}footer a{color:#e7c982}button,.button{display:inline-block;background:#10243e;color:white;border:0;border-radius:6px;padding:12px 18px;font:inherit;text-decoration:none;cursor:pointer}label{display:block;margin-top:12px}textarea,select{width:100%;padding:12px;font:inherit;border:1px solid #8493a5;border-radius:6px;margin-bottom:14px}.generated{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:16px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}article{border-top:1px solid #d5dce4;padding:16px 0}.notice{background:#fff5df;padding:12px;border-left:4px solid #c8a45d}summary{cursor:pointer;font-weight:600}details{margin:12px 0}nav a{display:inline-block;margin-right:12px}a:focus-visible,button:focus-visible{outline:3px solid #c8a45d;outline-offset:3px}""", media_type="text/css", headers=HEADERS)
+    return Response("""*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#10243e;font:16px/1.6 system-ui,sans-serif}header,footer{background:#10243e;color:white;padding:24px max(5vw,16px)}header{display:flex;align-items:center;gap:18px;border-bottom:4px solid #c8a45d}h1,p{margin:0 0 12px}h1{font-size:clamp(1.3rem,4vw,2rem)}small{font-size:.65em;color:#e7c982}main{max-width:1100px;margin:auto;padding:28px 5vw}section{background:white;border:1px solid #d5dce4;border-radius:12px;padding:22px;margin-bottom:20px}a{color:#245b91}footer a{color:#e7c982}button,.button{display:inline-block;background:#10243e;color:white;border:0;border-radius:6px;padding:12px 18px;font:inherit;text-decoration:none;cursor:pointer;margin:4px 8px 4px 0}label{display:block;margin-top:12px}textarea,select{width:100%;padding:12px;font:inherit;border:1px solid #8493a5;border-radius:6px;margin-bottom:14px}.generated{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:16px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}article{border-top:1px solid #d5dce4;padding:16px 0}.notice{background:#fff5df;padding:12px;border-left:4px solid #c8a45d}summary{cursor:pointer;font-weight:600}details{margin:12px 0}nav a{display:inline-block;margin-right:12px}a:focus-visible,button:focus-visible{outline:3px solid #c8a45d;outline-offset:3px}""", media_type="text/css", headers=HEADERS)
 
 
 @router.get("/portal/icon.svg", include_in_schema=False)
@@ -366,10 +366,17 @@ async def portal_context(request: Request):
             raise HTTPException(422, "Tema público no habilitado.")
     # For external drafts, retrieve only GENERAL evidence, even for administrators.
     retrieval_actor = {**actor, "role": "user", "knowledge_read_restricted": False} if draft else actor
-    result = await prepare_context_integrated(query, mode, retrieval_actor, limit=3)
+    result = await prepare_context_integrated(query, mode, actor, limit=3)
     if draft:
         from legal_generation_165 import generate_pilot
-        result["generation_pilot"] = await generate_pilot(result, actor, consent=True, draft=True)
+        # Preserve authorized local evidence, but build a separate public-only outbound catalog.
+        import asyncio
+        from legal_engine_165 import safe_normative_evidence
+        from legal_audit_165 import prepare_audit
+        public_context = {"query": query, "mode": mode,
+                          "normative_evidence": await asyncio.to_thread(safe_normative_evidence, query, retrieval_actor)}
+        public_context["legal_audit"] = prepare_audit(public_context)
+        result["generation_pilot"] = await generate_pilot(public_context, actor, consent=True, draft=True)
     if form.get("generate") == ["1"]:
         from legal_generation_165 import generate_pilot
         result["generation_pilot"] = await generate_pilot(result, actor, consent=True)
@@ -380,6 +387,12 @@ def render_context(result, actor):
     """Display evidence without treating candidate OCR as certified law."""
     def e(value):
         return escape(str(value if value is not None else "—"), quote=True)
+
+    def status(value):
+        return e({"THEMATIC_CANDIDATES_RECOVERED": "Referencias temáticas candidatas recuperadas",
+                  "REGISTERED_JURISPRUDENCE_NOT_FOUND": "Sin coincidencias en el registro jurisprudencial",
+                  "NO_RESULTS_CONFIRMED": "Sin resultados en la consulta ejecutada",
+                  "NAMED_REFERENCES_RECOVERED": "Referencias documentales recuperadas"}.get(value, value))
 
     norm = result.get("normative_evidence") or {}
     juris = result.get("jurisprudential_evidence") or {}
@@ -393,7 +406,7 @@ def render_context(result, actor):
              "</p><p>Modo: " + e(result.get("mode")) + "</p>"
              "<p class='notice'>Material sujeto a revisión profesional. " + notice + "</p>"
              "<a class='button' href='/portal'>Nueva consulta</a></section>",
-             "<section><h2>Fundamentos normativos</h2><p>Estado: " + e(norm.get("status")) + "</p>"]
+             "<section><h2>Fundamentos normativos</h2><p>Estado: " + status(norm.get("status")) + "</p>"]
     if pilot:
         labels = {"PILOT_GENERATED": "Orientación generada", "PILOT_LIMIT": "Límite diario alcanzado",
                   "PILOT_QUOTA_UNAVAILABLE": "Control de consumo no disponible; no se realizó envío",
@@ -406,10 +419,12 @@ def render_context(result, actor):
             refs.append(e(record.get("title") or "Referencia documental") +
                         (" · artículo candidato " + e(record["article"]) if record.get("article") else ""))
         parts.insert(1, "<section><h2>" + ("Borrador conceptual sujeto a verificación" if pilot.get("draft") else "Orientación generativa piloto") + "</h2><p>" +
-                     e(labels.get(pilot.get("status"), "Estado no reconocido")) +
+                     e(labels.get(pilot.get("status"), "Estado no reconocido")) + (" · Código: " + e(pilot["failure_reason"]) if admin and pilot.get("failure_reason") else "") +
                      "</p><div class='generated'>" + e(pilot.get("text") or "") + "</div><p>Referencias: " +
                      ("; ".join(refs) or "Sin referencias vinculadas") +
                      "</p><p>No certificada; revisión profesional obligatoria.</p></section>")
+    if norm.get("thematic_reference_hint"):
+        parts.append("<p>Referencia prioritaria para cotejo: " + e(norm["thematic_reference_hint"]) + "</p>")
     for item in (norm.get("items") or []):
         parts.append("<article><h3>" + e(item.get("title") or item.get("instrument_number")) +
                      "</h3><p>Artículo candidato: " + e(item.get("article")) +
@@ -433,9 +448,9 @@ def render_context(result, actor):
             parts.append("<details><summary>Página " + e(page.get("page")) + " · texto pendiente de cotejo</summary><pre>" +
                          e(page.get("text")) + "</pre></details>")
         parts.append("</article>")
-    parts.append("</section><section><h2>Jurisprudencia</h2><p>" + e(juris.get("status")) + "</p>")
+    parts.append("</section><section><h2>Jurisprudencia</h2><p>" + status(juris.get("status")) + "</p>")
     for search in (juris.get("external_search") or {}).get("searches", []):
-        parts.append("<p>" + e(search.get("court")) + ": " + e(search.get("status")) + (" — No fue posible extraer resultados; no implica ausencia de jurisprudencia." if search.get("status") == "EXTRACTION_FAILED" else " — Tiempo de espera agotado; búsqueda no concluida." if search.get("status") == "TIMEOUT" else "") + "</p>")
+        parts.append("<p>" + e(search.get("court")) + ": " + status(search.get("status")) + (" — No fue posible extraer resultados; no implica ausencia de jurisprudencia." if search.get("status") == "EXTRACTION_FAILED" else " — Tiempo de espera agotado; búsqueda no concluida." if search.get("status") == "TIMEOUT" else "") + "</p>")
     for item in juris.get("items") or []:
         parts.append("<details><summary>Decisión candidata: " + e(item.get("decision_number") or item.get("number")) +
                      "</summary><pre>" + e(json.dumps(item, ensure_ascii=False, indent=2, default=str)) + "</pre></details>")
