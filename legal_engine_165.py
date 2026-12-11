@@ -406,7 +406,7 @@ async def search_external_jurisprudence(query,limit=3):
                 "search_executed":
                     result.get("search_executed") is True,
                 "effective_query":
-                    result.get("effective_query",query),
+                    result.get("effective_query",search_query),
                 "original_legal_issue": query,
                 "results": result.get("results",[])[:limit]
             }
@@ -429,13 +429,16 @@ async def search_external_jurisprudence(query,limit=3):
             }
 
     identity = explicit_decision_identity(query)
+    from scj_query_strategy_165 import legal_route
+    route = legal_route(query) if identity is None else None
+    search_query = route["search"] if route else query
     operations = []
 
     if identity is None or identity[0] == "TC":
         operations.append(
             bounded(
                 "TC",
-                _search_tc_candidates(query,None,limit)
+                _search_tc_candidates(search_query,None,limit)
             )
         )
 
@@ -443,7 +446,7 @@ async def search_external_jurisprudence(query,limit=3):
         operations.append(
             bounded(
                 "SCJ",
-                search_scj_candidates(query,limit=limit)
+                search_scj_candidates(search_query,limit=limit)
             )
         )
 

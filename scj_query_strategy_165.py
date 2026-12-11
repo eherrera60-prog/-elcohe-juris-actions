@@ -7,7 +7,7 @@ MAX_QUERY_VARIANTS = 5
 
 LEGAL_EXPANSIONS = (
     (
-        ("cosas inanimadas", "guarda de la cosa", "guardian de la cosa"),
+        ("cosas inanimadas", "cosa inanimada", "guarda de la cosa", "guardian de la cosa", "guardian de una cosa"),
         (
             "cosas inanimadas",
             "guarda de la cosa",
@@ -59,6 +59,33 @@ def fold_text(value):
         c for c in unicodedata.normalize("NFKD", value.casefold())
         if not unicodedata.combining(c)
     )
+
+
+# Curated retrieval routes, not findings of applicable law. Unknown or mixed
+# issues retain the original search; explicit references always take precedence.
+LEGAL_ROUTES = (
+    (("cosa inanimada", "cosas inanimadas", "guarda de la cosa"), "cosas inanimadas", "Artículo 1384 del Código Civil", "Código Civil", "1384"),
+    (("accion oblicua",), "acción oblicua", "Artículo 1166 del Código Civil", "Código Civil", "1166"),
+    (("accion pauliana",), "acción pauliana", "Artículo 1167 del Código Civil", "Código Civil", "1167"),
+    (("excepciones de procedimiento", "medios de inadmisión"), "excepciones de procedimiento", "Ley 834-78", "Ley 834-78", ""),
+    (("litis sobre derechos registrados",), "litis sobre derechos registrados", "Ley 108-05", "Ley 108-05", ""),
+    (("tutela judicial efectiva",), "tutela judicial efectiva", "Artículo 69 de la Constitución", "Constitución", "69"),
+    (("despido", "prestaciones laborales"), "despido", "Código de Trabajo", "Código de Trabajo", ""),
+    (("debido procedimiento administrativo",), "debido procedimiento administrativo", "Ley 107-13", "Ley 107-13", ""),
+    (("medidas de coercion",), "medidas de coerción", "Ley 97-25", "Ley 97-25", ""),
+)
+
+
+def legal_route(query):
+    folded = fold_text(" ".join(query.split()))
+    # Do not replace explicit citations, historical questions or comparisons.
+    if re.search(r"\b(?:articulos?|arts?\.?|ley|codigo|constitucion|sentencia|comparar|comparacion|historico|historica|anterior|derogado|derogada|vigencia|transitorio|transitoria)\b|\b(?:scj|tc)[/-]", folded) or re.search(r"\b(?:19|20)\d{2}\b", folded):
+        return None
+    matches = [r for r in LEGAL_ROUTES if any(re.search(r"\b" + re.escape(fold_text(t)) + r"\b", folded) for t in r[0])]
+    if len(matches) != 1:
+        return None
+    _, search, reference, title, article = matches[0]
+    return {"search": search, "reference": reference, "title": title, "article": article}
 
 
 def build_scj_query_plan(query):

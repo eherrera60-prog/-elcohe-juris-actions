@@ -472,9 +472,18 @@ def render_context(result, actor):
             for item in norm.get("items", []):
                 local_refs += "<p>" + e(item.get("title")) + " · artículo " + e(item.get("article")) + " · evidencia documental; revisar verificación abajo.</p>"
             local_refs += "<p>Conocimiento interno: " + e(knowledge.get("count", 0)) + " referencias. Consulte las decisiones candidatas en Jurisprudencia. No se presume que el proveedor haya utilizado estas referencias.</p>"
+        answer = pilot.get("text") or ""
+        # Replace only known outbound identifiers with their human-readable labels.
+        for ref in pilot.get("reference_metadata", []):
+            label = str(ref.get("title") or "Referencia documental")
+            article = ref.get("article") or ref.get("article_candidate")
+            if article:
+                label += " · artículo " + str(article)
+            if ref.get("id"):
+                answer = answer.replace(ref["id"], label)
         parts.insert(1, "<section><h2>" + ("Estado de generación" if not generated else "Borrador conceptual sujeto a verificación" if pilot.get("draft") else "Orientación generativa piloto") + "</h2><p>" +
                      e(labels.get(pilot.get("status"), "Estado no reconocido")) + (" · Código: " + e(pilot["failure_reason"]) if admin and pilot.get("failure_reason") else "") +
-                     "</p><div class='generated'>" + e(pilot.get("text") or "") + "</div><p>Referencias: " +
+                     "</p><div class='generated'>" + e(answer) + "</div><p>Referencias: " +
                      ("; ".join(refs) or "Sin referencias vinculadas") +
                      "</p>" + local_refs + "<p>No certificada; revisión profesional obligatoria.</p></section>")
     if norm.get("thematic_reference_hint"):

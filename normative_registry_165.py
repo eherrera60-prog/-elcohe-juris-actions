@@ -3323,13 +3323,13 @@ def normative_modification_links(number, article):
 
 
 def retrieve_normative_context(query, actor):
-    # Narrow doctrinal routing, not a finding of applicability or vigency.
-    import unicodedata
-    folded = "".join(c for c in unicodedata.normalize("NFKD", query.casefold())
-                     if not unicodedata.combining(c)).strip().rstrip(".")
-    if folded == "responsabilidad civil por el hecho de las cosas inanimadas":
-        response = _retrieve_normative_context_base("Artículo 1384 del Código Civil", actor)
-        response["thematic_reference_hint"] = "Artículo 1384 del Código Civil"
+    from scj_query_strategy_165 import legal_route
+    route = legal_route(query)
+    if route:
+        # Instrument-only routes keep the issue in the search for relevance.
+        target = route["reference"] if route["article"] else route["reference"] + " " + query
+        response = _retrieve_normative_context_base(target, actor)
+        response["thematic_reference_hint"] = route["reference"]
         response["original_query"] = query
         response["legal_applicability_verified"] = False
         response["review_required"] = True
