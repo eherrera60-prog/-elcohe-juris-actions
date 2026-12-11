@@ -48,7 +48,7 @@ def allowed_source(url: str) -> bool:
         p = urlparse(url)
         return (
             p.scheme == "https"
-            and (p.hostname in OFFICIAL_HOSTS or url == 'https://tribunalsitestorage.blob.core.windows.net/media/3561/ley_137-11.pdf')
+            and (p.hostname in OFFICIAL_HOSTS or url == 'https://transparencia.poderjudicial.gob.do/documentos/PDF/codigos/CodigoCivil.pdf' or url == 'https://tribunalsitestorage.blob.core.windows.net/media/3561/ley_137-11.pdf')
             and p.username is None
             and p.password is None
             and p.port in (None, 443)
