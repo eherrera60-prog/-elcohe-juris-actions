@@ -392,7 +392,10 @@ def render_context(result, actor):
         return e({"THEMATIC_CANDIDATES_RECOVERED": "Referencias temáticas candidatas recuperadas",
                   "REGISTERED_JURISPRUDENCE_NOT_FOUND": "Sin coincidencias en el registro jurisprudencial",
                   "NO_RESULTS_CONFIRMED": "Sin resultados en la consulta ejecutada",
-                  "NAMED_REFERENCES_RECOVERED": "Referencias documentales recuperadas"}.get(value, value))
+                  "NAMED_REFERENCES_RECOVERED": "Referencias documentales recuperadas",
+                  "CANDIDATES_FOUND": "Decisiones candidatas localizadas",
+                  "TIMEOUT": "Tiempo de espera agotado",
+                  "EXTRACTION_FAILED": "Extracción no completada"}.get(value, value))
 
     norm = result.get("normative_evidence") or {}
     juris = result.get("jurisprudential_evidence") or {}
@@ -425,17 +428,24 @@ def render_context(result, actor):
                      "</p><p>No certificada; revisión profesional obligatoria.</p></section>")
     if norm.get("thematic_reference_hint"):
         parts.append("<p>Referencia prioritaria para cotejo: " + e(norm["thematic_reference_hint"]) + "</p>")
-    for item in (norm.get("items") or []):
-        parts.append("<article><h3>" + e(item.get("title") or item.get("instrument_number")) +
-                     "</h3><p>Artículo candidato: " + e(item.get("article")) +
-                     " · Páginas: " + e(item.get("start_page", item.get("page_number"))) +
-                     "–" + e(item.get("end_page", item.get("page_number"))) + "</p>")
-        parts.append("<p class='notice'>Referencia documental: comprobar delimitación, fidelidad y vigencia antes de citar.</p>"
-                     "<p>Artículo verificado: " + ("Sí" if item.get("article_verified") is True else "No") +
-                     " · Fuente oficial verificada: " + ("Sí" if item.get("official_source_verified") is True else "No") +
-                     " · Vigencia verificada: " + ("Sí" if item.get("vigency_verified") is True else "No") + "</p>")
-        parts.append("<details><summary>Texto documental recuperado (puede contener OCR y otros artículos)</summary><pre>" +
-                     e(item.get("text") or item.get("content")) + "</pre><p>Fuente: " + e(item.get("source_url")) + "</p></details></article>")
+    article_groups = {}
+    for item in norm.get("items") or []:
+        key = (item.get("instrument_type"), item.get("instrument_number"), item.get("version"), item.get("document_sha256"), item.get("title"))
+        article_groups.setdefault(key, []).append(item)
+    for key, items in article_groups.items():
+        parts.append("<article><h3>" + e(key[4] or key[1]) + "</h3>")
+        for item in items:
+            start = item.get("start_page", item.get("page_number"))
+            end = item.get("end_page", item.get("page_number"))
+            parts.append("<p>Artículo candidato: " + e(item.get("article")) +
+                         " · Páginas: " + e(start) + ("–" + e(end) if end is not None and end != start else "") + "</p>")
+            parts.append("<p class='notice'>Referencia documental: comprobar delimitación, fidelidad y vigencia antes de citar.</p>"
+                         "<p>Artículo verificado: " + ("Sí" if item.get("article_verified") is True else "No") +
+                         " · Fuente oficial verificada: " + ("Sí" if item.get("official_source_verified") is True else "No") +
+                         " · Vigencia verificada: " + ("Sí" if item.get("vigency_verified") is True else "No") + "</p>")
+            parts.append("<details><summary>Texto documental recuperado (puede contener OCR y otros artículos)</summary><pre>" +
+                         e(item.get("text") or item.get("content")) + "</pre><p>Fuente: " + e(item.get("source_url")) + "</p></details>")
+        parts.append("</article>")
     groups = {}
     for page in norm.get("page_candidates") or []:
         key = (page.get("instrument_type"), page.get("instrument_number"), page.get("version_id"))
@@ -451,6 +461,11 @@ def render_context(result, actor):
     parts.append("</section><section><h2>Jurisprudencia</h2><p>" + status(juris.get("status")) + "</p>")
     for search in (juris.get("external_search") or {}).get("searches", []):
         parts.append("<p>" + e(search.get("court")) + ": " + status(search.get("status")) + (" — No fue posible extraer resultados; no implica ausencia de jurisprudencia." if search.get("status") == "EXTRACTION_FAILED" else " — Tiempo de espera agotado; búsqueda no concluida." if search.get("status") == "TIMEOUT" else "") + "</p>")
+    for candidate in (juris.get("external_search") or {}).get("candidates", [])[:10]:
+        parts.append("<article><p>Decisión candidata: " + e(candidate.get("court")) + " · " +
+                     e(candidate.get("decision_number") or candidate.get("number")) +
+                     "</p><p>Fuente localizada: " + e(candidate.get("source_url")) +
+                     "</p><p>Identidad, pertinencia y ratio decidendi pendientes de verificación.</p></article>")
     for item in juris.get("items") or []:
         parts.append("<details><summary>Decisión candidata: " + e(item.get("decision_number") or item.get("number")) +
                      "</summary><pre>" + e(json.dumps(item, ensure_ascii=False, indent=2, default=str)) + "</pre></details>")

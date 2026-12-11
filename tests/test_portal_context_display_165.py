@@ -12,6 +12,6 @@ def test_context_display_role_and_escaping():
     assert "<script>" not in ordinary and "<img>" not in ordinary
     assert "&lt;img&gt;" in ordinary
     assert "Artículo verificado: No" in ordinary
-    assert "TIMEOUT" in ordinary
+    assert "tiempo de espera agotado" in ordinary.lower()
     assert "No se ha ejecutado generación" in ordinary
     assert "PRIVATE_MASTER" in render_context(result, {"role": "admin"})
