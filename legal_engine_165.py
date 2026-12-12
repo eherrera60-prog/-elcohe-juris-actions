@@ -676,7 +676,7 @@ async def prepare_context_integrated(
                         "review_required": True
                     })
 
-                    break
+                    existing.add(key)
 
             except (
                 HTTPException,

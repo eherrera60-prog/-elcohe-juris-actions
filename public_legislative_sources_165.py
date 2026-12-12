@@ -5,7 +5,7 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 import httpx
-from normative_engine_165 import allowed_source, recover_document, extract_pages, locate_instrument_article
+from normative_engine_165 import allowed_source, recover_document, extract_pages, locate_instrument_article, ARTICLE_HEADER, identify_instrument
 from scj_query_strategy_165 import fold_text
 
 CATALOGS = (
@@ -28,13 +28,18 @@ class Links(HTMLParser):
             self.links.append((self.href, ' '.join(self.label))); self.href = None
 
 
+LAW_NUMBER = r"(\d+)(?:\s*[-–]\s*(\d{2,4})|\s+(?:de|del)\s+((?:19|20)\d{2}))"
+LAW_REFERENCE = re.compile(r"\bley\s+(?:(?:num(?:ero)?\.?|no\.?)\s*)?" + LAW_NUMBER + r"(?![\d-])")
+
+def law_numbers(text):
+    return {f"{m[0]}-{(m[1] or m[2])[-2:]}" for m in LAW_REFERENCE.findall(fold_text(text))}
+
 def candidate_links(html, base, number):
     parser = Links(); parser.feed(html)
-    pattern = r'\bley\s+(?:(?:num(?:ero)?\.?|no\.?)\s*)?' + re.escape(number) + r'(?![\d-])'
     urls = []
     for href, label in parser.links:
         label = fold_text(label)
-        if not re.search(pattern, label) or re.search(r'\b(proyecto|anteproyecto|iniciativa)\b', label): continue
+        if number not in law_numbers(label) or re.search(r'\b(proyecto|anteproyecto|iniciativa)\b', label): continue
         url = urljoin(base, href)
         if allowed_source(url) and urlsplit(url).path.lower().endswith('.pdf') and url not in urls:
             urls.append(url)
@@ -55,8 +60,9 @@ async def discover(base, number):
         return []
 
 
-def extract_law(data, url, number, article):
-    pages = extract_pages(data)
+def extract_law(data, url, number, article, *, pages=None):
+    if not allowed_source(url): return []
+    pages = extract_pages(data) if pages is None else pages
     preamble = fold_text(' '.join(p['text'] for p in pages[:2]))
     if re.search(r'\b(?:anteproyecto|proyecto)\s+de\s+ley\b', preamble): return []
     located = locate_instrument_article(pages, 'ley', number, article)
@@ -72,12 +78,43 @@ def extract_law(data, url, number, article):
              'notice': 'Texto de edición institucional candidata; identidad jurídica, promulgación, fidelidad y vigencia pendientes de cotejo.'}]
 
 
+# Rank complete, scoped article candidates using query terms, not arbitrary page snippets.
+STOP_WORDS = set('ley articulo articulos explica analiza conforme dominicano dominicana derecho proceso cuales sobre entre para como cuando donde sus los las del una uno que por con sin esta este son aplicables criterios jurisprudenciales fuente fuentes oficial oficiales'.split())
+
+def extract_thematic_law(data, url, number, query, articles):
+    pages = extract_pages(data)
+    if articles:
+        return [item for article in articles[:3] for item in extract_law(data, url, number, article, pages=pages)]
+    if identify_instrument(pages, 'ley', number).get('status') != 'INSTRUMENT_CANDIDATE':
+        return []
+    terms = set(re.findall(r'[a-z]{4,}', fold_text(query))) - STOP_WORDS
+    if not terms:
+        return []
+    # Bound CPU work; only headings on pages with relevant terms are candidates.
+    ranked = []
+    for page in pages:
+        text = page['text']
+        headings = list(ARTICLE_HEADER.finditer(text))
+        for i, heading in enumerate(headings):
+            body = fold_text(text[heading.end():headings[i+1].start() if i+1 < len(headings) else len(text)])
+            score = len(terms & set(re.findall(r'[a-z]{4,}', body)))
+            if score:
+                ranked.append((-score, page['page'], heading.group(1)))
+    candidates = list(dict.fromkeys(a for _, _, a in sorted(ranked)))[:12]
+    items = []
+    for article in candidates:
+        items.extend(extract_law(data, url, number, article, pages=pages))
+        if len(items) >= 3:
+            break
+    return items[:3]
+
+
 async def recover_numbered_law(query):
     folded = fold_text(query)
-    laws = set(re.findall(r'\bley\s+(?:(?:num(?:ero)?\.?|no\.?)\s*)?(\d+-\d{2})\b', folded))
-    articles = set(re.findall(r'\bart(?:iculo)?\.?\s+(\d+(?:-[a-z0-9]+)?)\b', folded))
-    if len(laws) != 1 or len(articles) != 1 or re.search(r'\b(proyecto|anteproyecto|decreto|resolucion|codigo|constitucion)\b', folded): return []
-    number, article = next(iter(laws)), next(iter(articles)).upper()
+    laws = law_numbers(folded)
+    articles = list(dict.fromkeys(re.findall(r'\bart(?:iculo)?\.?\s+(\d+(?:-[a-z0-9]+)?)\b', folded)))
+    if len(laws) != 1 or re.search(r'\b(proyecto|anteproyecto|decreto|resolucion|codigo|constitucion)\b', folded): return []
+    number = next(iter(laws))
     urls = [KNOWN_LAWS[number]] if number in KNOWN_LAWS else []
     if not urls:
         groups = await asyncio.gather(*(discover(base, number) for base in CATALOGS))
@@ -86,7 +123,7 @@ async def recover_numbered_law(query):
         try:
             recovered = await recover_document(url)
             if recovered.get('status') == 'DOCUMENT_RECOVERED':
-                items = await asyncio.to_thread(extract_law, recovered['content'], url, number, article)
+                items = await asyncio.to_thread(extract_thematic_law, recovered['content'], url, number, query, articles)
                 if items: return items
         except Exception:
             continue

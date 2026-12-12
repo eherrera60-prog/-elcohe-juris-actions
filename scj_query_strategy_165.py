@@ -6,6 +6,8 @@ import unicodedata
 MAX_QUERY_VARIANTS = 5
 
 LEGAL_EXPANSIONS = (
+    (("excepciones de procedimiento", "medios de inadmision", "medio de inadmision"),
+     ("excepciones de procedimiento", "medios de inadmisión", "Ley 834-78")),
     (
         ("cosas inanimadas", "cosa inanimada", "guarda de la cosa", "guardian de la cosa", "guardian de una cosa"),
         (
