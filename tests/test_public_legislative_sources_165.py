@@ -48,3 +48,30 @@ def test_thematic_rejects_wrong_identity_and_untrusted_url(monkeypatch):
     monkeypatch.setattr(s, 'extract_pages', lambda _: [{'page': 1, 'text': 'Ley 845-78\nArtículo 1.- Excepciones.\nArtículo 2.- Final.'}])
     assert s.extract_thematic_law(b'x', 'https://poderjudicial.gob.do/a.pdf', '834-78', 'excepciones', []) == []
     assert s.extract_law(b'x', 'https://evil.example/a.pdf', '845-78', '1') == []
+
+
+def test_curated_gazette_scopes_historical_law(monkeypatch):
+    url = s.GAZETTE_LAWS['834-78']
+    pages = [{'page': 1, 'text': 'Resolución 999\nArtículo 1.- Otro instrumento.\nLey No.834, que modifica el procedimiento civil.\nArtículo 1.- Excepciones de procedimiento.\nArtículo 2.- Inadmisión.'},
+             {'page': 2, 'text': 'Artículo 3.- Final.\nLey No.845, otra ley.\nArtículo 1.- Texto ajeno.\nArtículo 2.- Final.'}]
+    monkeypatch.setattr(s, 'extract_pages', lambda _: pages)
+    items = s.extract_thematic_law(b'fixture', url, '834-78', 'excepciones procedimiento inadmisión', [])
+    assert {i['article'] for i in items} == {'1', '2'}
+    assert all('Texto ajeno' not in i['text'] and 'Otro instrumento' not in i['text'] for i in items)
+    assert all(not i['verified'] and not i['vigency_verified'] for i in items)
+    assert s.extract_thematic_law(b'fixture', url, '845-78', 'texto ajeno', []) == []
+
+
+def test_audit_requires_links_for_each_cited_text():
+    from legal_generation_165 import audit_documentary_links
+    evidence = [{'id':'a','text':'Texto literal de prueba.'}, {'id':'b','text':'Segundo texto documental.'}]
+    output = {'evidence_ids':['a','b'],'documentary_links':[{'id':'a','quote':'Texto literal de prueba.'}]}
+    result = audit_documentary_links(output,evidence)
+    assert result['status'] == 'REVIEW_REQUIRED' and result['missing_textual_links'] == ['b']
+
+
+def test_gazette_ambiguous_heading_fails_closed():
+    url = s.GAZETTE_LAWS['834-78']
+    pages = [{'page': 1, 'text': 'Ley No.834, primera.\nArtículo 1.- Texto.\nLey No.834, segunda.\nArtículo 2.- Otro.'}]
+    assert s.gazette_scope(pages, url, '834-78') == []
+    assert s.gazette_scope(pages, url, '845-78') == []

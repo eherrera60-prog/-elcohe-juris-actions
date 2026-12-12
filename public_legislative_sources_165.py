@@ -5,7 +5,7 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 import httpx
-from normative_engine_165 import allowed_source, recover_document, extract_pages, locate_instrument_article, ARTICLE_HEADER, identify_instrument
+from normative_engine_165 import allowed_source, recover_document, extract_pages, locate_instrument_article, ARTICLE_HEADER, identify_instrument, INSTRUMENT_HEADER, locate_article
 from scj_query_strategy_165 import fold_text
 
 CATALOGS = (
@@ -13,7 +13,9 @@ CATALOGS = (
     'https://www.consultoria.gov.do/',
     'https://poderjudicial.gob.do/sobre-nosotros/normativa-del-poder-judicial/',
 )
-KNOWN_LAWS = {'137-11': 'https://tribunalsitestorage.blob.core.windows.net/media/3561/ley_137-11.pdf'}
+# Institutional gazette endpoint identified independently; runtime still checks PDF and boundaries.
+GAZETTE_LAWS = {'834-78': 'https://www.consultoria.gov.do/api/document/3313564'}
+KNOWN_LAWS = {**GAZETTE_LAWS, '137-11': 'https://tribunalsitestorage.blob.core.windows.net/media/3561/ley_137-11.pdf'}
 
 class Links(HTMLParser):
     def __init__(self):
@@ -60,12 +62,41 @@ async def discover(base, number):
         return []
 
 
+def gazette_scope(pages, url, number):
+    """Scope a curated gazette to a unique historical law heading, never the whole issue."""
+    if url not in GAZETTE_LAWS.values():
+        return None
+    if GAZETTE_LAWS.get(number) != url:
+        return []
+    bare = number.split('-')[0]
+    matches = [(i, m) for i, p in enumerate(pages)
+               for m in INSTRUMENT_HEADER.finditer(p['text'])
+               if fold_text(m.group(1)) == 'ley' and m.group(2) == bare]
+    if len(matches) != 1:
+        return []
+    start, heading = matches[0]
+    scoped = []
+    for i in range(start, len(pages)):
+        text = pages[i]['text']
+        if i == start:
+            text = text[heading.end():]
+        boundary = next(iter(INSTRUMENT_HEADER.finditer(text)), None)
+        if boundary:
+            text = text[:boundary.start()]
+        scoped.append({'page': pages[i]['page'], 'text': text})
+        if boundary:
+            break
+    return scoped
+
+
 def extract_law(data, url, number, article, *, pages=None):
     if not allowed_source(url): return []
     pages = extract_pages(data) if pages is None else pages
     preamble = fold_text(' '.join(p['text'] for p in pages[:2]))
     if re.search(r'\b(?:anteproyecto|proyecto)\s+de\s+ley\b', preamble): return []
-    located = locate_instrument_article(pages, 'ley', number, article)
+    scoped = gazette_scope(pages, url, number)
+    located = (locate_article(scoped, article, instrument_number=number) if scoped is not None
+               else locate_instrument_article(pages, 'ley', number, article))
     candidates = located.get('candidates', [])
     if located.get('status') != 'ARTICLE_CANDIDATE' or len(candidates) != 1: return []
     c = candidates[0]
@@ -85,14 +116,17 @@ def extract_thematic_law(data, url, number, query, articles):
     pages = extract_pages(data)
     if articles:
         return [item for article in articles[:3] for item in extract_law(data, url, number, article, pages=pages)]
-    if identify_instrument(pages, 'ley', number).get('status') != 'INSTRUMENT_CANDIDATE':
+    scoped = gazette_scope(pages, url, number)
+    if scoped is not None:
+        if not scoped: return []
+    elif identify_instrument(pages, 'ley', number).get('status') != 'INSTRUMENT_CANDIDATE':
         return []
     terms = set(re.findall(r'[a-z]{4,}', fold_text(query))) - STOP_WORDS
     if not terms:
         return []
     # Bound CPU work; only headings on pages with relevant terms are candidates.
     ranked = []
-    for page in pages:
+    for page in (scoped if scoped is not None else pages):
         text = page['text']
         headings = list(ARTICLE_HEADER.finditer(text))
         for i, heading in enumerate(headings):
@@ -116,15 +150,25 @@ async def recover_numbered_law(query):
     if len(laws) != 1 or re.search(r'\b(proyecto|anteproyecto|decreto|resolucion|codigo|constitucion)\b', folded): return []
     number = next(iter(laws))
     urls = [KNOWN_LAWS[number]] if number in KNOWN_LAWS else []
-    if not urls:
+    async def discover_urls():
         groups = await asyncio.gather(*(discover(base, number) for base in CATALOGS))
-        urls = list(dict.fromkeys(url for group in groups for url in group))[:2]
-    for url in urls:
-        try:
-            recovered = await recover_document(url)
-            if recovered.get('status') == 'DOCUMENT_RECOVERED':
-                items = await asyncio.to_thread(extract_thematic_law, recovered['content'], url, number, query, articles)
-                if items: return items
-        except Exception:
-            continue
-    return []
+        return list(dict.fromkeys(url for group in groups for url in group))[:2]
+    if not urls:
+        urls = await discover_urls()
+    attempted = set()
+    async def recover_urls(candidates):
+        for url in candidates:
+            if url in attempted: continue
+            attempted.add(url)
+            try:
+                recovered = await recover_document(url)
+                if recovered.get('status') == 'DOCUMENT_RECOVERED':
+                    items = await asyncio.to_thread(extract_thematic_law, recovered['content'], url, number, query, articles)
+                    if items: return items
+            except Exception:
+                continue
+        return []
+    items = await recover_urls(urls)
+    if not items and number in KNOWN_LAWS:
+        items = await recover_urls(await discover_urls())
+    return items
