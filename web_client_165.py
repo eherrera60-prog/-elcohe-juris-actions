@@ -373,6 +373,11 @@ async def portal_context(request: Request):
     # For external drafts, retrieve only GENERAL evidence, even for administrators.
     retrieval_actor = {**actor, "role": "user", "knowledge_read_restricted": False} if draft else actor
     result = await prepare_context_integrated(query, mode, actor, limit=3)
+    # Public recovery is independent of paid generation; adversarial queries stay local.
+    result["public_document_extracts"] = []
+    if mode != "ADVERSARIAL":
+        from public_normative_bridge_165 import recover_public_articles
+        result["public_document_extracts"] = await recover_public_articles(query)
     if draft:
         from legal_generation_165 import generate_pilot
         # Preserve authorized local evidence, but build a separate public-only outbound catalog.
@@ -384,8 +389,7 @@ async def portal_context(request: Request):
                           "public_jurisprudence_candidates": ((result.get("jurisprudential_evidence") or {}).get("external_search") or {}).get("candidates", [])}
         from public_juris_bridge_165 import public_judicial_extracts
         public_context["public_judicial_extracts"] = public_judicial_extracts((result.get("jurisprudential_evidence") or {}).get("verified_external_documents", []))
-        from public_normative_bridge_165 import recover_public_articles
-        public_context["public_document_extracts"] = await recover_public_articles(query)
+        public_context["public_document_extracts"] = result["public_document_extracts"]
         public_context["legal_audit"] = prepare_audit(public_context)
         result["generation_pilot"] = await generate_pilot(public_context, actor, consent=True, draft=True)
         # Resolve outbound IDs against the exact catalog used for the request.
@@ -492,6 +496,17 @@ def render_context(result, actor):
                      "</p>" + ("<p>Cotejo literal de referencias: " + e((pilot.get("documentary_audit") or {}).get("status", "REVIEW_REQUIRED")) + ". No equivale a auditoría semántica.</p>" if generated else "") + local_refs + "<p>No certificada; revisión profesional obligatoria.</p></section>")
     if norm.get("thematic_reference_hint"):
         parts.append("<p>Referencia prioritaria para cotejo: " + e(norm["thematic_reference_hint"]) + "</p>")
+    if "public_document_extracts" in result and result.get("mode") != "ADVERSARIAL":
+        extracts = result["public_document_extracts"]
+        parts.append("<h3>Recuperación legislativa pública</h3>")
+        if not extracts:
+            parts.append("<p>No se recuperaron artículos públicos delimitados; no implica ausencia de legislación.</p>")
+        for item in extracts:
+            parts.append("<article><p>" + e(item.get("title")) + " · Artículo candidato " + e(item.get("article")) +
+                         " · Página " + e(item.get("start_page")) + "–" + e(item.get("end_page")) + "</p>" +
+                         "<p class='notice'>" + e(item.get("notice") or "Extracción documental; vigencia y fidelidad pendientes.") + "</p>" +
+                         "<details><summary>Texto público recuperado</summary><pre>" + e(item.get("text")) +
+                         "</pre><p>Fuente: " + e(item.get("source_url")) + "</p></details></article>")
     article_groups = {}
     for item in norm.get("items") or []:
         key = (item.get("instrument_type"), item.get("instrument_number"), item.get("version"), item.get("document_sha256"), item.get("title"))
