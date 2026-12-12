@@ -36,3 +36,37 @@ def validate_historical_provenance(manifest, package, source_url):
             "page_mapping":[{"page":i,"original_page":a+i-1} for i in range(1,count+1)],
             "extraction_methods":[p["extraction_method"] for p in package["pages"]],
             "review_required":True,"official_source_verified":False,"instrument_identity_verified":False,"vigency_verified":False}
+
+
+def historical_page_reference(hit):
+    """Map derivative pages to the original, without certifying either."""
+    p = hit.get('historical_provenance')
+    if hit.get('source_type') != 'HISTORICAL_SEGMENT_UNVERIFIED':
+        return {}
+    invalid = {'historical_provenance_status': 'INCONSISTENT_OR_MISSING'}
+    if not isinstance(p, dict):
+        return invalid
+    if any(not isinstance(p.get(k), str) or not re.fullmatch(r'[0-9a-f]{64}', p[k])
+           for k in ('original_sha256', 'segment_sha256', 'derived_sha256')):
+        return invalid
+    url = p.get('source_url')
+    if (p['derived_sha256'] != hit.get('document_sha256')
+        or not isinstance(url, str) or url != hit.get('source_url')
+        or not url.startswith('https://memoriahistorica.senadord.gob.do/server/api/core/bitstreams/')
+        or p.get('review_required') is not True
+        or any(p.get(k) is not False for k in ('official_source_verified', 'instrument_identity_verified', 'vigency_verified'))):
+        return invalid
+    a, b, n, page = (p.get('original_start_page'), p.get('original_end_page'), p.get('page_count'), hit.get('page'))
+    if any(type(x) is not int for x in (a,b,n,page)) or not (1 <= a <= b and n == b-a+1 and 1 <= page <= n):
+        return invalid
+    mapping = p.get('page_mapping')
+    if not isinstance(mapping, list) or len(mapping) != n or any(row != {'page': i, 'original_page': a+i-1} for i,row in enumerate(mapping,1)):
+        return invalid
+    gazette = p.get('gazette_candidate')
+    if not isinstance(gazette, str) or not re.fullmatch(r'[0-9]+', gazette):
+        return invalid
+    return {'historical_provenance_status': 'STRUCTURALLY_CONSISTENT_PENDING_REVIEW',
+            'historical_reference': {'source_url': url, 'gazette_candidate': gazette,
+                'original_page': a+page-1, 'original_sha256': p['original_sha256'],
+                'segment_sha256': p['segment_sha256'], 'derived_sha256': p['derived_sha256'],
+                'review_required': True}}

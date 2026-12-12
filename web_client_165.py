@@ -373,11 +373,6 @@ async def portal_context(request: Request):
     # For external drafts, retrieve only GENERAL evidence, even for administrators.
     retrieval_actor = {**actor, "role": "user", "knowledge_read_restricted": False} if draft else actor
     result = await prepare_context_integrated(query, mode, actor, limit=3)
-    # Public recovery is independent of paid generation; adversarial queries stay local.
-    result["public_document_extracts"] = []
-    if mode != "ADVERSARIAL":
-        from public_normative_bridge_165 import recover_public_articles
-        result["public_document_extracts"] = await recover_public_articles(query)
     if draft:
         from legal_generation_165 import generate_pilot
         # Preserve authorized local evidence, but build a separate public-only outbound catalog.
@@ -499,6 +494,8 @@ def render_context(result, actor):
     if "public_document_extracts" in result and result.get("mode") != "ADVERSARIAL":
         extracts = result["public_document_extracts"]
         parts.append("<h3>Recuperación legislativa pública</h3>")
+        for diagnostic in result.get("public_recovery_diagnostics", []):
+            parts.append("<p>Diagnóstico: " + e(diagnostic.get("law", "")) + " · " + e(diagnostic.get("status")) + "</p>")
         if not extracts:
             parts.append("<p>No se recuperaron artículos públicos delimitados; no implica ausencia de legislación.</p>")
         for item in extracts:
@@ -534,6 +531,14 @@ def render_context(result, actor):
                      "</h3><p>Versión documental: " + e(version) + " · Páginas candidatas; artículo no delimitado.</p>"
                      "<p class='notice'>Artículo, fuente oficial y vigencia no verificados.</p>")
         for page in pages:
+            historical = page.get("historical_reference") or {}
+            if historical:
+                parts.append("<p>Gaceta candidata: " + e(historical.get("gazette_candidate")) +
+                             " · Página del original: " + e(historical.get("original_page")) +
+                             " · Procedencia estructural pendiente de cotejo. Fuente: " +
+                             e(historical.get("source_url")) + "</p>")
+            elif page.get("historical_provenance_status"):
+                parts.append("<p>Procedencia histórica incompleta o inconsistente.</p>")
             parts.append("<details><summary>Página " + e(page.get("page")) + " · texto pendiente de cotejo</summary><pre>" +
                          e(page.get("text")) + "</pre></details>")
         parts.append("</article>")

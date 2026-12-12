@@ -75,3 +75,37 @@ def test_gazette_ambiguous_heading_fails_closed():
     pages = [{'page': 1, 'text': 'Ley No.834, primera.\nArtículo 1.- Texto.\nLey No.834, segunda.\nArtículo 2.- Otro.'}]
     assert s.gazette_scope(pages, url, '834-78') == []
     assert s.gazette_scope(pages, url, '845-78') == []
+
+
+def test_multi_law_thematic_and_bounded_diagnostics(monkeypatch):
+    async def single(query, number, articles, diagnostics):
+        assert not articles
+        diagnostics.append({'law': number, 'status': 'ARTICLE_CANDIDATES'})
+        return [{'law': number, 'article': str(i)} for i in range(8)]
+    monkeypatch.setattr(s, 'recover_single_law', single)
+    diagnostics = []
+    items = asyncio.run(s.recover_numbered_law('Excepciones Ley 834-78 y Ley 845-78', diagnostics))
+    assert len(items) == 8
+    assert {i['law'] for i in items} == {'834-78', '845-78'}
+    assert len(diagnostics) == 2
+    assert asyncio.run(s.recover_numbered_law('Artículo 1 Ley 834-78 y Ley 845-78')) == []
+
+
+def test_eight_articles_and_generation_payload(monkeypatch):
+    from legal_generation_165 import draft_evidence_payload
+    monkeypatch.setattr(s, 'extract_pages', lambda _: [{'page': 1, 'text': 'Ley 137-11\n' + '\n'.join(f'Artículo {i}.- Excepciones procesales.' for i in range(1, 11))}])
+    items = s.extract_thematic_law(b'fixture', s.KNOWN_LAWS['137-11'], '137-11', 'excepciones procesales', [])
+    assert len(items) == 8
+    assert len([i for i in draft_evidence_payload({'public_document_extracts': items}) if i.get('reference_kind') == 'PUBLIC_DOCUMENT_EXTRACT']) == 8
+
+
+def test_recovery_diagnostics_distinguish_failure(monkeypatch):
+    async def recover(url):
+        return {'status': 'SOURCE_ACCESS_FAILED'}
+    async def discover(*args):
+        return []
+    monkeypatch.setattr(s, 'recover_document', recover)
+    monkeypatch.setattr(s, 'discover', discover)
+    diagnostics = []
+    assert asyncio.run(s.recover_numbered_law('Ley 834-78', diagnostics)) == []
+    assert diagnostics == [{'law': '834-78', 'status': 'SOURCE_ACCESS_FAILED'}]

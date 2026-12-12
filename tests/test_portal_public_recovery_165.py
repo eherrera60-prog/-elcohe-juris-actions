@@ -16,7 +16,7 @@ def test_context_only_recovers_public_evidence_without_generation(monkeypatch):
     handler = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'portal_context')
     handler.decorator_list = []
     engine = ModuleType('legal_engine_165')
-    engine.prepare_context_integrated = AsyncMock(return_value={'mode': 'PROFESIONAL'})
+    engine.prepare_context_integrated = AsyncMock(side_effect=lambda query, mode, *a, **kw: {'mode': mode, 'public_document_extracts': [] if mode == 'ADVERSARIAL' else [{'article': '44'}]})
     bridge = ModuleType('public_normative_bridge_165')
     bridge.recover_public_articles = AsyncMock(return_value=[{'article': '44'}])
     monkeypatch.setitem(sys.modules, 'legal_engine_165', engine)
@@ -33,7 +33,7 @@ def test_context_only_recovers_public_evidence_without_generation(monkeypatch):
     result=asyncio.run(run('PROFESIONAL'))
     assert result['public_document_extracts']==[{'article':'44'}]
     assert 'generation_pilot' not in result
-    bridge.recover_public_articles.assert_awaited_once_with('Ley 834')
+    bridge.recover_public_articles.assert_not_awaited()
     result=asyncio.run(run('ADVERSARIAL'))
     assert result['public_document_extracts']==[]
-    assert bridge.recover_public_articles.await_count==1
+    assert bridge.recover_public_articles.await_count==0

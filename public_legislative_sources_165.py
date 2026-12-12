@@ -1,6 +1,7 @@
 """Bounded public legislative discovery; never sends the user's query to a site."""
 import asyncio
 import hashlib
+import logging
 import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -115,7 +116,7 @@ STOP_WORDS = set('ley articulo articulos explica analiza conforme dominicano dom
 def extract_thematic_law(data, url, number, query, articles):
     pages = extract_pages(data)
     if articles:
-        return [item for article in articles[:3] for item in extract_law(data, url, number, article, pages=pages)]
+        return [item for article in articles[:8] for item in extract_law(data, url, number, article, pages=pages)]
     scoped = gazette_scope(pages, url, number)
     if scoped is not None:
         if not scoped: return []
@@ -138,23 +139,34 @@ def extract_thematic_law(data, url, number, query, articles):
     items = []
     for article in candidates:
         items.extend(extract_law(data, url, number, article, pages=pages))
-        if len(items) >= 3:
+        if len(items) >= 8:
             break
-    return items[:3]
+    return items[:8]
 
 
-async def recover_numbered_law(query):
+async def recover_numbered_law(query, diagnostics=None):
+    diagnostics = diagnostics if diagnostics is not None else []
     folded = fold_text(query)
     laws = law_numbers(folded)
     articles = list(dict.fromkeys(re.findall(r'\bart(?:iculo)?\.?\s+(\d+(?:-[a-z0-9]+)?)\b', folded)))
-    if len(laws) != 1 or re.search(r'\b(proyecto|anteproyecto|decreto|resolucion|codigo|constitucion)\b', folded): return []
-    number = next(iter(laws))
+    if not laws or len(laws) > 3 or re.search(r'\b(proyecto|anteproyecto)\b', folded): return []
+    # Explicit article associations across instruments are ambiguous: fail closed.
+    if articles and (len(laws) != 1 or re.search(r'\b(decreto|resolucion|codigo|constitucion)\b', folded)): return []
+    if len(laws) > 1:
+        groups = await asyncio.gather(*(recover_single_law(query, n, [], diagnostics) for n in sorted(laws)))
+        return [item for row in zip(*[g + [None]*(8-len(g)) for g in groups]) for item in row if item is not None][:8]
+    return await recover_single_law(query, next(iter(laws)), articles, diagnostics)
+
+
+async def recover_single_law(query, number, articles, diagnostics):
     urls = [KNOWN_LAWS[number]] if number in KNOWN_LAWS else []
     async def discover_urls():
         groups = await asyncio.gather(*(discover(base, number) for base in CATALOGS))
         return list(dict.fromkeys(url for group in groups for url in group))[:2]
     if not urls:
         urls = await discover_urls()
+    if not urls:
+        diagnostics.append({'law': number, 'status': 'NO_CATALOG_CANDIDATES'})
     attempted = set()
     async def recover_urls(candidates):
         for url in candidates:
@@ -164,8 +176,15 @@ async def recover_numbered_law(query):
                 recovered = await recover_document(url)
                 if recovered.get('status') == 'DOCUMENT_RECOVERED':
                     items = await asyncio.to_thread(extract_thematic_law, recovered['content'], url, number, query, articles)
-                    if items: return items
-            except Exception:
+                    if items:
+                        diagnostics.append({'law': number, 'status': 'ARTICLE_CANDIDATES', 'count': len(items)})
+                        return items
+                    diagnostics.append({'law': number, 'status': 'NO_DELIMITED_ARTICLES'})
+                else:
+                    diagnostics.append({'law': number, 'status': recovered.get('status', 'RECOVERY_FAILED')})
+            except Exception as exc:
+                diagnostics.append({'law': number, 'status': 'EXTRACTION_OR_RECOVERY_ERROR', 'error_type': type(exc).__name__})
+                logging.getLogger(__name__).warning('public_law_recovery_failed law=%s type=%s', number, type(exc).__name__)
                 continue
         return []
     items = await recover_urls(urls)

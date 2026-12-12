@@ -47,15 +47,17 @@ def extract_public_articles(data, identity, articles):
     return items
 
 
-async def recover_public_articles(query):
+async def recover_public_articles(query, diagnostics=None):
+    diagnostics = diagnostics if diagnostics is not None else []
     route = legal_route(query)
     reference = named_normative_reference(route['reference'] if route else query) or {}
     refs = reference.get('references', [])
     if reference.get('association_review_required') or not refs:
         from public_legislative_sources_165 import recover_numbered_law
         try:
-            return await asyncio.wait_for(recover_numbered_law(query), 25)
+            return await asyncio.wait_for(recover_numbered_law(query, diagnostics), 25)
         except asyncio.TimeoutError:
+            diagnostics.append({"status": "PUBLIC_RECOVERY_TIMEOUT"})
             return []
     identity = refs[0]['instrument_identity']
     if identity not in PUBLIC_EDITIONS or any(r['instrument_identity'] != identity for r in refs):
@@ -63,9 +65,13 @@ async def recover_public_articles(query):
     try:
         recovered = await asyncio.wait_for(recover_document(PUBLIC_EDITIONS[identity][1]), 15)
         if recovered.get('status') != 'DOCUMENT_RECOVERED':
+            diagnostics.append({'status': recovered.get('status', 'RECOVERY_FAILED')})
             return []
-        return await asyncio.wait_for(asyncio.to_thread(extract_public_articles,
+        items = await asyncio.wait_for(asyncio.to_thread(extract_public_articles,
             recovered['content'], identity, [r['article'] for r in refs]), 12)
+        diagnostics.append({'status': 'ARTICLE_CANDIDATES' if items else 'NO_DELIMITED_ARTICLES', 'count': len(items)})
+        return items
     except Exception as exc:
+        diagnostics.append({"status": "EXTRACTION_OR_RECOVERY_ERROR", "error_type": type(exc).__name__})
         logging.getLogger(__name__).warning('public_normative_recovery_failed type=%s', type(exc).__name__)
         return []

@@ -406,6 +406,12 @@ def normalize_historical_normative_query(query):
     )
 
 
+def historical_page_metadata(hit):
+    """Expose only consistent provenance for an already authorized page."""
+    from normative_provenance_165 import historical_page_reference
+    return historical_page_reference(hit)
+
+
 def recover_normative_page_candidates(query, actor, limit):
     """Recupera paginas sin atribuir identidad de articulo."""
     hits = search_normative_pages(query, actor, limit)
@@ -431,7 +437,8 @@ def recover_normative_page_candidates(query, actor, limit):
             "vigency_verified": False,
             "legal_applicability_verified": False,
             "review_required": True,
-            "text_status": "DOCUMENTARY_PAGE_PENDING_REVIEW"
+            "text_status": "DOCUMENTARY_PAGE_PENDING_REVIEW",
+            **historical_page_metadata(hit)
         }
         for hit in hits
     ]
@@ -2538,12 +2545,14 @@ def search_normative_pages(query, actor, limit=24):
                             ),
                             q.broad_query
                         )
-                    ) AS relevance
+                    ) AS relevance, h.provenance, v.source_url, v.source_type
                 FROM elcohe_normative_pages p
                 JOIN elcohe_normative_versions v
                     ON v.id=p.version_id
                 JOIN elcohe_normative_documents d
                     ON d.id=v.document_id
+                LEFT JOIN elcohe_normative_historical_provenance h
+                    ON h.version_id=v.id
                 CROSS JOIN queries q
                 WHERE d.active=TRUE
                   AND (d.visibility='GENERAL' OR %s)
@@ -2580,7 +2589,7 @@ def search_normative_pages(query, actor, limit=24):
                 "document_sha256",
                 "page",
                 "text",
-                "relevance"
+                "relevance", "historical_provenance", "source_url", "source_type"
             )
 
             return [

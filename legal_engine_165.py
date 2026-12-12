@@ -516,6 +516,22 @@ async def search_external_jurisprudence(query,limit=3):
     }
 
 
+async def attach_public_normative_context(context, query, selected_mode):
+    """Shared public-only retrieval; never export internal registry contents."""
+    import asyncio
+    context["public_document_extracts"] = []
+    diagnostics = context["public_recovery_diagnostics"] = []
+    if selected_mode == "ADVERSARIAL":
+        return
+    from public_normative_bridge_165 import recover_public_articles
+    try:
+        context["public_document_extracts"] = await asyncio.wait_for(
+            recover_public_articles(query, diagnostics), timeout=30
+        )
+    except asyncio.TimeoutError:
+        diagnostics.append({"status": "PUBLIC_RECOVERY_TIMEOUT"})
+
+
 async def prepare_context_integrated(
     query,mode,actor,limit=6,claims=None,
     document=None,findings=None,review_level="INTEGRAL"
@@ -756,6 +772,8 @@ async def prepare_context_integrated(
         context["adversarial_review"]["default_level"] = "INTEGRAL"
         context["adversarial_review"]["structural_validator_available"] = True
         context["adversarial_review"]["structural_validator_executed"] = False
+
+    await attach_public_normative_context(context, query, selected_mode)
 
     from legal_audit_165 import prepare_audit
     context["legal_audit"] = prepare_audit(context)
