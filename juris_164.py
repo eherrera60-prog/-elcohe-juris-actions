@@ -246,64 +246,63 @@ def _scj_archive_candidates(
         re.sub(r"\s+", "", match.group(0)).upper()
         for match in identifier_pattern.finditer(text)
     }
-    if len(identifiers) != 1:
-        return []
-    decision_number = identifiers.pop()
-
+    # Include identifiers in the publication title and official PDF filenames.
+    identifiers.update(re.sub(r"\s+", "", m.group(0)).upper()
+                       for m in identifier_pattern.finditer(article_title))
     pdf_links = []
     for anchor in content.find_all("a", href=True):
         source_url = urljoin(article_url, anchor["href"].strip())
         parsed = urlparse(source_url)
-        if (
-            parsed.scheme != "https"
-            or not allowed_host(parsed.hostname)
-            or not parsed.path.lower().endswith(".pdf")
-        ):
+        if (parsed.scheme != "https" or not allowed_host(parsed.hostname)
+                or not parsed.path.lower().endswith(".pdf")):
             continue
         parent_text = " ".join(anchor.parent.get_text(" ", strip=True).split())
         pdf_links.append((source_url, parent_text))
+        identifiers.update(re.sub(r"\s+", "", m.group(0)).upper()
+                           for m in identifier_pattern.finditer(parsed.path))
 
-    matching_links = [
-        link for link in pdf_links
-        if decision_number.replace("-", "").casefold()
-        in urlparse(link[0]).path.replace("-", "").casefold()
-    ]
-    if len(matching_links) == 1:
-        source_url = matching_links[0][0]
-    else:
-        explicit_judgment_links = [
-            link for link in pdf_links
-            if re.search(r"\b(?:sentencia|fallo|decisi[oó]n)\b", link[1], re.I)
-        ]
-        if len(explicit_judgment_links) != 1:
-            return []
-        source_url = explicit_judgment_links[0][0]
-
-    tribunal_match = re.search(
-        r"\b(Primera|Segunda|Tercera)\s+Sala\s+de\s+la\s+Suprema\s+Corte\s+de\s+Justicia\b",
-        text,
-        re.I,
-    )
-    candidate = {
-        "status": "CANDIDATE",
-        "court": "SCJ",
-        "decision_number": decision_number,
-        "source_url": source_url,
-        "discovery_url": article_url,
-        "discovery_title": article_title,
-        "search_source": "OFFICIAL_JUDICIARY_SITE",
-        "source_status": "NOT_VERIFIED",
-        "identity_status": "NOT_VERIFIED",
-        "passage_status": "NOT_VERIFIED",
-        "official_document_verified": False,
-        "ratio_decidendi_verified": False,
-    }
-    if tribunal_match:
-        candidate["tribunal"] = " ".join(tribunal_match.group(0).split())
-    decision_date = extract_source_date(text, require_issuance_marker=True)
-    if decision_date:
-        candidate["date"] = decision_date
-    return [candidate]
+    results = []
+    for decision_number in sorted(identifiers):
+        matching = {url for url, context in pdf_links
+                    if decision_number in {re.sub(r"\s+", "", m.group(0)).upper()
+                                           for m in identifier_pattern.finditer(urlparse(url).path)}}
+        if not matching:
+            matching = {url for url, context in pdf_links
+                        if {re.sub(r"\s+", "", m.group(0)).upper()
+                            for m in identifier_pattern.finditer(context)} == {decision_number}
+                        and re.search(r"\b(?:sentencia|fallo|decisi[oó]n)\b", context, re.I)}
+        if not matching and len(identifiers) == 1:
+            matching = {url for url, context in pdf_links
+                        if re.search(r"\b(?:sentencia|fallo|decisi[oó]n)\b", context, re.I)}
+        if len(matching) != 1:
+            continue
+        source_url = next(iter(matching))
+        tribunal_match = re.search(
+            r"\b(Primera|Segunda|Tercera)\s+Sala\s+de\s+la\s+Suprema\s+Corte\s+de\s+Justicia\b",
+            text,
+            re.I,
+        )
+        candidate = {
+            "status": "CANDIDATE",
+            "court": "SCJ",
+            "decision_number": decision_number,
+            "source_url": source_url,
+            "discovery_url": article_url,
+            "discovery_title": article_title,
+            "search_source": "OFFICIAL_JUDICIARY_SITE",
+            "source_status": "NOT_VERIFIED",
+            "identity_status": "NOT_VERIFIED",
+            "passage_status": "NOT_VERIFIED",
+            "official_document_verified": False,
+            "ratio_decidendi_verified": False,
+        }
+        if tribunal_match and len(identifiers) == 1:
+            candidate["tribunal"] = " ".join(tribunal_match.group(0).split())
+        decision_date = extract_source_date(text, require_issuance_marker=True)
+        if decision_date and len(identifiers) == 1:
+            candidate["date"] = decision_date
+        results.append(candidate)
+    return results
 
 
 async def _search_scj_official_archive(
@@ -1233,8 +1232,14 @@ async def _scj_archive_for_query(q):
     archive = await _search_scj_official_archive(q, allowed_host, validate_official_url)
     identifier = canonical_scj_identifier(q)
     if identifier:
-        archive = {**archive, "results": [item for item in archive.get("results", [])
-                   if canonical_scj_identifier(item.get("decision_number") or "") == identifier]}
+        raw = archive.get("results", [])
+        matched = [item for item in raw
+                   if canonical_scj_identifier(item.get("decision_number") or "") == identifier]
+        archive = {**archive, "results": matched,
+                   "raw_candidate_count": len(raw),
+                   "identity_discarded_count": len(raw) - len(matched)}
+        if not matched and archive.get("status") == "CANDIDATES_FOUND":
+            archive["status"] = "NO_RELEVANT_CANDIDATES"
     return archive
 
 
@@ -1290,6 +1295,8 @@ async def search_scj_candidates(
                     "status": archive.get("status"),
                     "search_executed": archive.get("search_executed", False),
                     "search_url": archive.get("search_url"),
+                    "raw_candidate_count": archive.get("raw_candidate_count"),
+                    "identity_discarded_count": archive.get("identity_discarded_count"),
                 }}
             except asyncio.TimeoutError:
                 original = {**original, "archive_search": {"status": "TIMEOUT", "search_executed": False}}
