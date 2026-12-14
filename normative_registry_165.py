@@ -2408,6 +2408,20 @@ def parse_multiple_normative_references(query):
     )
 
 
+def _aggregatable_article_items(result):
+    """Keep historical alternatives as evidence, never as certified text."""
+    items = result.get("items", [])
+    if result["status"] == "HISTORICAL_ARTICLE_CANDIDATES_PENDING_REVIEW":
+        return [{**item, "article_verified": False,
+                 "official_source_verified": False, "vigency_verified": False,
+                 "review_required": True, "boundary_review_required": True,
+                 "historical_candidate_count": len(items)} for item in items]
+    if result["status"] in {"ARTICLE_CANDIDATE", "ARTICLE_TEXT_REVIEWED",
+                            "ARTICLE_TEXT_VERIFIED"} and len(items) == 1:
+        return items
+    return []
+
+
 def retrieve_multiple_normative_evidence(query, actor):
     if (
         actor.get("role") not in {"admin", "user"}
@@ -2442,18 +2456,14 @@ def retrieve_multiple_normative_evidence(query, actor):
             canonical, actor
         )
 
-        if result["status"] in {
-            "ARTICLE_CANDIDATE",
-            "ARTICLE_TEXT_REVIEWED",
-            "ARTICLE_TEXT_VERIFIED"
-        } and len(result.get("items", [])) == 1:
-
-            response["items"].append({
-                **result["items"][0],
+        items = _aggregatable_article_items(result)
+        if items:
+            response["items"].extend({
+                **item,
                 "retrieval_basis": "EXPLICIT_REFERENCE",
                 "individual_retrieval_status": result["status"],
                 "legal_applicability_verified": False
-            })
+            } for item in items)
 
         else:
             response["unresolved_references"].append({
@@ -2676,26 +2686,17 @@ def search_thematic_normative_evidence(
                 canonical,actor
             )
 
-            items = result.get("items",[])
-
-            if (
-                result["status"] in {
-                    "ARTICLE_CANDIDATE",
-                    "ARTICLE_TEXT_REVIEWED",
-                    "ARTICLE_TEXT_VERIFIED"
-                }
-                and len(items) == 1
-                and items[0].get("document_sha256")
-                    == hit["document_sha256"]
-            ):
-                response["items"].append({
-                    **items[0],
+            items = [item for item in _aggregatable_article_items(result)
+                     if item.get("document_sha256") == hit["document_sha256"]]
+            if items:
+                response["items"].extend({
+                    **item,
                     "retrieval_basis": "THEMATIC_CANDIDATE",
                     "individual_retrieval_status": result["status"],
                     "matched_page": hit["page"],
                     "page_relevance": float(hit["relevance"]),
                     "legal_applicability_verified": False
-                })
+                } for item in items[:limit-len(response["items"])])
 
             else:
                 response["unresolved_references"].append({
@@ -3212,24 +3213,17 @@ def retrieve_named_normative_evidence(named, actor):
                     reference_query, actor
                 )
 
-                if (
-                    candidate["status"] in {
-                        "ARTICLE_CANDIDATE",
-                        "ARTICLE_TEXT_REVIEWED",
-                        "ARTICLE_TEXT_VERIFIED"
-                    }
-                    and len(candidate.get("items", [])) == 1
-                ):
-                    available.append({
-                        **candidate["items"][0],
+                items = _aggregatable_article_items(candidate)
+                if items:
+                    available.extend({
+                        **item,
                         "retrieval_basis": basis,
-                        "individual_retrieval_status":
-                            candidate["status"],
-                        "requested_instrument_identity":
-                            identity,
+                        "individual_retrieval_status": candidate["status"],
+                        "requested_instrument_identity": identity,
                         "temporal_selection_required": True,
                         "legal_applicability_verified": False
-                    })
+                    } for item in items)
+
                 else:
                     unavailable.append({
                         "reference": reference_query,
@@ -3245,7 +3239,7 @@ def retrieve_named_normative_evidence(named, actor):
                 "article": article,
                 "status": "TEMPORAL_REVIEW_REQUIRED",
                 "linked_law": number,
-                "available_versions": len(available),
+                "available_versions": len({item["retrieval_basis"] for item in available}),
                 "unavailable_references": unavailable,
                 "automatic_version_selection": False,
                 "vigency_verified": False,
@@ -3265,21 +3259,15 @@ def retrieve_named_normative_evidence(named, actor):
             canonical, actor
         )
 
-        if (
-            retrieved["status"] in {
-                "ARTICLE_CANDIDATE",
-                "ARTICLE_TEXT_REVIEWED",
-                "ARTICLE_TEXT_VERIFIED"
-            }
-            and len(retrieved.get("items", [])) == 1
-        ):
-            response["items"].append({
-                **retrieved["items"][0],
+        items = _aggregatable_article_items(retrieved)
+        if items:
+            response["items"].extend({
+                **item,
                 "retrieval_basis": "NAMED_EXPLICIT_REFERENCE",
-                "individual_retrieval_status":
-                    retrieved["status"],
+                "individual_retrieval_status": retrieved["status"],
                 "legal_applicability_verified": False
-            })
+            } for item in items)
+
         else:
             response["unresolved_references"].append({
                 **reference,

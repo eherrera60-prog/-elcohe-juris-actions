@@ -1255,7 +1255,7 @@ async def search_scj_candidates(
     try:
         original = await asyncio.wait_for(
             _search_scj_single_query(q, chamber, matter, year_from, year_to, limit),
-            timeout=25,
+            timeout=15 if not any((chamber, matter, year_from, year_to)) else 25,
         )
     except asyncio.TimeoutError:
         original = {"query": q, "status": "TIMEOUT", "search_executed": False,
@@ -1291,8 +1291,10 @@ async def search_scj_candidates(
                     "search_executed": archive.get("search_executed", False),
                     "search_url": archive.get("search_url"),
                 }}
-            except (asyncio.TimeoutError, HTTPException, httpx.HTTPError):
-                original = {**original, "archive_search": {"status": "INCOMPLETE"}}
+            except asyncio.TimeoutError:
+                original = {**original, "archive_search": {"status": "TIMEOUT", "search_executed": False}}
+            except (HTTPException, httpx.HTTPError) as exc:
+                original = {**original, "archive_search": {"status": "ACCESS_FAILED", "search_executed": False, "error_type": type(exc).__name__}}
 
     if primary_error is not None:
         raise HTTPException(primary_error.status_code, detail=original,
