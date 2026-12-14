@@ -159,3 +159,22 @@ def test_download_size_limit(monkeypatch):
 
     assert r["status"] == "DOCUMENT_TOO_LARGE"
     assert not r["document_recovered"]
+
+@pytest.mark.parametrize('target,expected,calls', [
+    ('https://www.consultoria.gov.do/final.pdf','DOCUMENT_RECOVERED',2),
+    ('https://example.org/final.pdf','REDIRECT_SOURCE_NOT_ALLOWED',1),
+    ('/start.pdf','REDIRECT_LIMIT_OR_LOOP',1),
+    ('http://consultoria.gov.do/final.pdf','REDIRECT_SOURCE_NOT_ALLOWED',1),
+])
+def test_opt_in_institutional_redirect(monkeypatch,target,expected,calls):
+    original = httpx.AsyncClient
+    requests = []
+    def handler(request):
+        requests.append(str(request.url))
+        if len(requests)==1:
+            return httpx.Response(302,headers={'location':target})
+        return httpx.Response(200,content=b'%PDF-1.4\nTEST')
+    monkeypatch.setattr(engine.httpx,'AsyncClient',lambda **kw: original(transport=httpx.MockTransport(handler),**kw))
+    r=asyncio.run(engine.recover_document('https://consultoria.gov.do/start.pdf',allow_institutional_redirects=True))
+    assert r['status']==expected and len(requests)==calls
+    assert not r['article_verified'] and not r['vigency_verified']

@@ -1228,6 +1228,16 @@ async def _search_scj_single_query(
     }
 
 
+async def _scj_archive_for_query(q):
+    from app import allowed_host, validate_official_url, canonical_scj_identifier
+    archive = await _search_scj_official_archive(q, allowed_host, validate_official_url)
+    identifier = canonical_scj_identifier(q)
+    if identifier:
+        archive = {**archive, "results": [item for item in archive.get("results", [])
+                   if canonical_scj_identifier(item.get("decision_number") or "") == identifier]}
+    return archive
+
+
 async def search_scj_candidates(
     q: str,
     chamber: str | None = None,
@@ -1254,7 +1264,9 @@ async def search_scj_candidates(
         if exc.status_code < 500:
             raise
         primary_error = exc
+        detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
         original = {"query": q, "status": "ACCESS_FAILED", "search_executed": False,
+                    "http_status": exc.status_code, **detail,
                     "results": [], "review_required": True}
 
     # Reserve the remaining budget for the existing institutional archive.
@@ -1262,21 +1274,18 @@ async def search_scj_candidates(
     if (original.get("status") in {"TIMEOUT", "ACCESS_FAILED", "EXTRACTION_FAILED"}
             and not original.get("results") and not original.get("archive_search")
             and not any((chamber, matter, year_from, year_to))):
-        from app import allowed_host, validate_official_url, canonical_scj_identifier
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining > 0:
             try:
                 archive = await asyncio.wait_for(
-                    _search_scj_official_archive(q, allowed_host, validate_official_url),
+                    _scj_archive_for_query(q),
                     timeout=remaining)
                 candidates = archive.get("results", [])
-                identifier = canonical_scj_identifier(q)
-                if identifier:
-                    candidates = [item for item in candidates if canonical_scj_identifier(item.get("decision_number") or "") == identifier]
                 if candidates:
                     return {**original, **archive, "query": q,
                             "status": "CANDIDATES_FOUND", "results": candidates[:limit],
-                            "primary_search": original, "review_required": True}
+                            "primary_search": original, "legal_relevance_verified": False,
+                            "ratio_decidendi_verified": False, "review_required": True}
                 original = {**original, "archive_search": {
                     "status": archive.get("status"),
                     "search_executed": archive.get("search_executed", False),
@@ -1284,8 +1293,13 @@ async def search_scj_candidates(
                 }}
             except (asyncio.TimeoutError, HTTPException, httpx.HTTPError):
                 original = {**original, "archive_search": {"status": "INCOMPLETE"}}
+
     if primary_error is not None:
-        raise primary_error
+        raise HTTPException(primary_error.status_code, detail=original,
+                            headers=primary_error.headers) from primary_error
+
+    if original.get("results") or original.get("status") not in {"NO_RESULTS_CONFIRMED", "NO_RELEVANT_CANDIDATES"}:
+        return original
 
     plan = build_scj_query_plan(q)
 

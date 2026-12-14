@@ -8,7 +8,7 @@ def test_catalog_rejects_projects_and_untrusted_hosts():
 
 
 def test_numbered_law_reuses_extraction(monkeypatch):
-    async def recover(url):
+    async def recover(url, **kwargs):
         assert url == s.KNOWN_LAWS['137-11']
         return {'status':'DOCUMENT_RECOVERED','content':b'fixture'}
     monkeypatch.setattr(s,'recover_document',recover)
@@ -31,7 +31,7 @@ def test_literal_audit_does_not_certify_semantics():
 
 def test_thematic_law_and_long_year(monkeypatch):
     url = 'https://poderjudicial.gob.do/ley834.pdf'
-    async def recover(value):
+    async def recover(value, **kwargs):
         assert value == url
         return {'status': 'DOCUMENT_RECOVERED', 'content': b'fixture'}
     monkeypatch.setitem(s.KNOWN_LAWS, '834-78', url)
@@ -100,7 +100,7 @@ def test_eight_articles_and_generation_payload(monkeypatch):
 
 
 def test_recovery_diagnostics_distinguish_failure(monkeypatch):
-    async def recover(url):
+    async def recover(url, **kwargs):
         return {'status': 'SOURCE_ACCESS_FAILED'}
     async def discover(*args):
         return []

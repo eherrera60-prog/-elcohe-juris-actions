@@ -630,10 +630,33 @@ def retrieve_normative_evidence(query, actor):
         reference["article"]
     )
 
+    if source == "HISTORICAL_SEGMENT_UNVERIFIED" and result["status"] in {
+        "INSTRUMENT_NOT_LOCATED", "INSTRUMENT_BOUNDARY_UNDETERMINED"
+    }:
+        from normative_provenance_165 import locate_historical_article
+        with connect_db() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT v.original_pdf,h.provenance
+                    FROM elcohe_normative_versions v
+                    JOIN elcohe_normative_historical_provenance h ON h.version_id=v.id
+                    JOIN elcohe_normative_documents d ON d.id=v.document_id
+                    WHERE v.id=%s AND v.sha256=%s AND d.active=TRUE
+                      AND d.instrument_type=%s AND d.instrument_number=%s
+                      AND (d.visibility='GENERAL' OR %s)
+                """, (version_id, sha, reference["instrument_type"],
+                      reference["instrument_number"], restricted))
+                historical = cur.fetchone()
+        if historical:
+            result = locate_historical_article(bytes(historical[0]), pages,
+                reference["instrument_type"], reference["instrument_number"],
+                reference["article"], sha, url, historical[1])
+
     response["status"] = result["status"]
 
     if result["status"] not in {
-        "ARTICLE_CANDIDATE", "ARTICLE_AMBIGUOUS"
+        "ARTICLE_CANDIDATE", "ARTICLE_AMBIGUOUS",
+        "HISTORICAL_ARTICLE_CANDIDATES_PENDING_REVIEW"
     }:
         return response
 

@@ -173,7 +173,7 @@ async def recover_single_law(query, number, articles, diagnostics):
             if url in attempted: continue
             attempted.add(url)
             try:
-                recovered = await recover_document(url)
+                recovered = await recover_document(url, allow_institutional_redirects=True)
                 if recovered.get('status') == 'DOCUMENT_RECOVERED':
                     items = await asyncio.to_thread(extract_thematic_law, recovered['content'], url, number, query, articles)
                     if items:
@@ -181,7 +181,8 @@ async def recover_single_law(query, number, articles, diagnostics):
                         return items
                     diagnostics.append({'law': number, 'status': 'NO_DELIMITED_ARTICLES'})
                 else:
-                    diagnostics.append({'law': number, 'status': recovered.get('status', 'RECOVERY_FAILED')})
+                    diagnostics.append({'law': number, 'status': recovered.get('status', 'RECOVERY_FAILED'),
+                                        **{k: recovered[k] for k in ('http_status', 'error_type', 'redirect_count') if k in recovered}})
             except Exception as exc:
                 diagnostics.append({'law': number, 'status': 'EXTRACTION_OR_RECOVERY_ERROR', 'error_type': type(exc).__name__})
                 logging.getLogger(__name__).warning('public_law_recovery_failed law=%s type=%s', number, type(exc).__name__)

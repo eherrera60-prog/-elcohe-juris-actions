@@ -430,12 +430,15 @@ async def search_external_jurisprudence(query,limit=3):
             }
 
         except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
             return {
                 "court": court,
                 "status": "SEARCH_FAILED",
                 "http_status": exc.status_code,
                 "search_executed": False,
-                "results": []
+                "results": [],
+                **{key: detail[key] for key in ("archive_search", "error_type") if key in detail},
+                **({"source_http_status": detail["http_status"]} if "http_status" in detail else {})
             }
 
     identity = explicit_decision_identity(query)

@@ -70,3 +70,38 @@ def historical_page_reference(hit):
                 'original_page': a+page-1, 'original_sha256': p['original_sha256'],
                 'segment_sha256': p['segment_sha256'], 'derived_sha256': p['derived_sha256'],
                 'review_required': True}}
+
+
+def locate_historical_article(pdf, pages, kind, number, article, sha, url, provenance):
+    """Read-only fallback for an already registered historical derivative.
+
+    The stored mapping is not a certification of the original scan or OCR.
+    """
+    import hashlib
+    from normative_engine_165 import extract_pages, locate_article, result
+    failure = result('HISTORICAL_PROVENANCE_REVIEW_REQUIRED')
+    if kind != 'ley' or not isinstance(pdf, bytes) or hashlib.sha256(pdf).hexdigest() != sha:
+        return failure
+    try:
+        count = len(extract_pages(pdf))
+    except Exception:
+        return failure
+    if [p['page'] for p in pages] != list(range(1, count + 1)):
+        return failure
+    refs = [historical_page_reference(dict(p, historical_provenance=provenance,
+             source_type='HISTORICAL_SEGMENT_UNVERIFIED', document_sha256=sha,
+             source_url=url)) for p in pages]
+    if not refs or any(r.get('historical_provenance_status') != 'STRUCTURALLY_CONSISTENT_PENDING_REVIEW' for r in refs):
+        return failure
+    # The caller selects the exact registered instrument/version by number.
+    # Do not infer missing digits or certify the boundaries of OCR passages.
+    evidence = locate_article(pages, article, instrument_number=number, historical=True)
+    evidence['identity_basis'] = 'REGISTERED_HISTORICAL_DERIVATIVE_PENDING_REVIEW'
+    for candidate in evidence.get('candidates', []):
+        candidate.update(identity_basis=evidence['identity_basis'],
+                         historical_reference_start=refs[candidate['start_page']-1]['historical_reference'],
+                         historical_reference_end=refs[candidate['end_page']-1]['historical_reference'],
+                         boundary_review_required=True, review_required=True)
+    if evidence.get('candidates'):
+        evidence['status'] = 'HISTORICAL_ARTICLE_CANDIDATES_PENDING_REVIEW'
+    return evidence

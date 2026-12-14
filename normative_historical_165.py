@@ -13,7 +13,7 @@ def sha256(path):
 def historical_headings(pages, number):
     """Fórmula legislativa explícita; no corrige dígitos OCR."""
     pattern = re.compile(r'(?im)^[ \t]*el\s+congreso\s+nacional\s+en\s+nombre\s+de\s+la\s+rep[uú]blica[\s:,.–—-]*(?:ha\s+dado\s+la\s+siguiente\s+ley[\s:,.–—-]*)?n[uú]mero[ \t]+(\d+(?:-\d+)?)(?=[\s:,.–—-]|$)')
-    return [{'page': p['page'], 'offset': m.start(), 'heading': m.group(0).strip()}
+    return [{'page': p['page'], 'offset': m.start(), 'heading': m.group(0).strip(), 'end_offset': m.end(), 'historical_formula': True}
             for p in pages for m in pattern.finditer(p['text']) if m.group(1) == number]
 
 

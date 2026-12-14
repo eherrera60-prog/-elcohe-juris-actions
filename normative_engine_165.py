@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from io import BytesIO
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 
 import httpx
 from pypdf import PdfReader
@@ -96,7 +96,7 @@ def extract_pages(data: bytes):
     ]
 
 
-def locate_article(pages, article, instrument_number=None):
+def _locate_article_documentary_base(pages, article, instrument_number=None, *, historical=False):
     target = str(article).strip().upper().replace("–", "-")
 
     if not re.fullmatch(r"\d+(?:-[A-Z0-9]+)?", target):
@@ -119,6 +119,14 @@ def locate_article(pages, article, instrument_number=None):
         )
 
     headings = list(ARTICLE_HEADER.finditer(combined))
+    if historical:
+        # Accept punctuation noise, never infer a missing or damaged digit.
+        extra = re.compile(r"(?im)^[ \t]*[¿¡|.:;,]?[ \t]*art[.,][ \t]+(\d+)(?=[ \t]*[.,:–—-])")
+        headings = sorted({h.start(): h for h in [*extra.finditer(combined), *headings]}.values(), key=lambda h: h.start())
+        # A comma followed by another digit may be a damaged multi-digit number.
+        # Never turn it into a shorter article number.
+        headings = [h for h in headings if not re.match(r"(?:[ \t]*[.,:][ \t]*\d|[ \t]+[lI|]?[0-9])", combined[h.end(1):])]
+
 
     if str(instrument_number) == "44-26":
         selected = select_amending_article_headings(
@@ -187,67 +195,46 @@ def locate_article(pages, article, instrument_number=None):
     )
 
 
-async def recover_document(url: str):
+async def recover_document(url: str, *, allow_institutional_redirects=False):
     if not allowed_source(url):
         return result("SOURCE_NOT_ALLOWED")
-
+    current = url
+    seen = {url}
+    redirects = 0
     try:
-        async with httpx.AsyncClient(
-            timeout=25,
-            follow_redirects=False,
-            trust_env=False,
-        ) as client:
-
-            async with client.stream("GET", url) as response:
-
-                if response.is_redirect:
-                    return result(
-                        "REDIRECT_REQUIRES_REVIEW",
-                        http_status=response.status_code,
-                        official_host_validated=True,
-                    )
-
-                if response.status_code != 200:
-                    return result(
-                        "SOURCE_ACCESS_FAILED",
-                        http_status=response.status_code,
-                        official_host_validated=True,
-                    )
-
-                data = bytearray()
-
-                async for chunk in response.aiter_bytes(
-                    chunk_size=65536
-                ):
-                    if len(data) + len(chunk) > MAX_BYTES:
-                        return result(
-                            "DOCUMENT_TOO_LARGE",
-                            official_host_validated=True,
-                        )
-                    data.extend(chunk)
-
+        async with httpx.AsyncClient(timeout=25, follow_redirects=False, trust_env=False) as client:
+            while True:
+                async with client.stream("GET", current) as response:
+                    meta = dict(http_status=response.status_code, redirect_count=redirects,
+                                official_host_validated=True, final_url=current)
+                    if response.is_redirect:
+                        if not allow_institutional_redirects:
+                            return result("REDIRECT_REQUIRES_REVIEW", **meta)
+                        target = urljoin(current, response.headers.get("location", ""))
+                        if not allowed_source(target):
+                            return result("REDIRECT_SOURCE_NOT_ALLOWED", **meta)
+                        if target in seen or redirects >= 3:
+                            return result("REDIRECT_LIMIT_OR_LOOP", **meta)
+                        seen.add(target)
+                        current = target
+                        redirects += 1
+                        continue
+                    if response.status_code != 200:
+                        return result("SOURCE_ACCESS_FAILED", **meta)
+                    data = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=65536):
+                        if len(data) + len(chunk) > MAX_BYTES:
+                            return result("DOCUMENT_TOO_LARGE", **meta)
+                        data.extend(chunk)
+                    break
         if not data.startswith(b"%PDF-"):
-            return result(
-                "INVALID_PDF",
-                official_host_validated=True,
-            )
-
-        return result(
-            "DOCUMENT_RECOVERED",
-            official_host_validated=True,
-            document_recovered=True,
-            source_url=url,
-            sha256=hashlib.sha256(data).hexdigest(),
-            size=len(data),
-            content=bytes(data),
-        )
-
-    except httpx.HTTPError as exc:
-        return result(
-            "SOURCE_ACCESS_FAILED",
-            error_type=type(exc).__name__,
-            official_host_validated=True,
-        )
+            return result("INVALID_PDF", **meta)
+        return result("DOCUMENT_RECOVERED", **meta, document_recovered=True,
+                      source_url=url, sha256=hashlib.sha256(data).hexdigest(),
+                      size=len(data), content=bytes(data))
+    except (httpx.HTTPError, ValueError) as exc:
+        return result("SOURCE_ACCESS_FAILED", error_type=type(exc).__name__,
+                      official_host_validated=True, redirect_count=redirects, final_url=current)
 
 
 # Identificación conservadora de instrumentos legislativos.
@@ -431,12 +418,12 @@ def locate_instrument_article(
 
             heading = INSTRUMENT_HEADER.match(text)
 
-            if not heading:
-                return result(
-                    "INSTRUMENT_BOUNDARY_UNDETERMINED"
-                )
-
-            text = text[heading.end():]
+            if heading:
+                text = text[heading.end():]
+            elif candidate.get("historical_formula"):
+                text = text[candidate["end_offset"] - candidate["offset"]:]
+            else:
+                return result("INSTRUMENT_BOUNDARY_UNDETERMINED")
 
         following = next(
             (
@@ -462,7 +449,8 @@ def locate_instrument_article(
 
     evidence = locate_article(
         scoped, article,
-        instrument_number=identity["instrument_number"]
+        instrument_number=identity["instrument_number"],
+        historical=bool(candidate.get("historical_formula"))
     )
 
     evidence.update({
@@ -1075,9 +1063,8 @@ def _clean_legislative_headers_previous(text):
 
 
 # Correccion especifica de delimitadores OCR de la Ley 44-26.
-_locate_article_documentary_base = locate_article
 
-def locate_article(pages, article, instrument_number=None):
+def locate_article(pages, article, instrument_number=None, *, historical=False):
     if str(instrument_number) == "44-26":
         pages = [
             {
@@ -1092,7 +1079,7 @@ def locate_article(pages, article, instrument_number=None):
         ]
 
     evidence = _locate_article_documentary_base(
-        pages, article, instrument_number
+        pages, article, instrument_number, historical=historical
     )
 
     if str(instrument_number) == "44-26":
