@@ -630,9 +630,7 @@ def retrieve_normative_evidence(query, actor):
         reference["article"]
     )
 
-    if source == "HISTORICAL_SEGMENT_UNVERIFIED" and result["status"] in {
-        "INSTRUMENT_NOT_LOCATED", "INSTRUMENT_BOUNDARY_UNDETERMINED"
-    }:
+    if source == "HISTORICAL_SEGMENT_UNVERIFIED":
         from normative_provenance_165 import locate_historical_article
         with connect_db() as conn:
             with conn.cursor() as cur:
@@ -651,6 +649,8 @@ def retrieve_normative_evidence(query, actor):
             result = locate_historical_article(bytes(historical[0]), pages,
                 reference["instrument_type"], reference["instrument_number"],
                 reference["article"], sha, url, historical[1])
+        else:
+            result = {"status": "HISTORICAL_PROVENANCE_REVIEW_REQUIRED", "candidates": []}
 
     response["status"] = result["status"]
 
