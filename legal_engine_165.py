@@ -528,7 +528,7 @@ def reconcile_public_normative_context(context):
     def key(item):
         return (str(item.get("instrument_type", "")).lower(),
                 str(item.get("instrument_number", "")), str(item.get("article", "")).upper())
-    refs = norm.get("references") or norm.get("unresolved_references") or []
+    refs = norm.get("references") or norm.get("unresolved_references") or ([norm["reference"]] if norm.get("reference") else [])
     # A regulation explicitly recovered by the dedicated route is not the law.
     from public_legislative_sources_165 import law_numbers
     from scj_query_strategy_165 import fold_text

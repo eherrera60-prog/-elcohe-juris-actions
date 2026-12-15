@@ -85,8 +85,16 @@ async def discover(base, number):
 
 def gazette_scope(pages, url, number):
     """Scope a curated gazette to a unique historical law heading, never the whole issue."""
-    if url == KNOWN_LAWS['4-23']:
-        if number != '4-23': return []
+    if url in (KNOWN_LAWS['4-23'], KNOWN_LAWS['39-25']):
+        if KNOWN_LAWS.get(number) != url: return []
+        if number == '39-25':
+            # Accept a unique standalone promulgation heading, not a citation.
+            pattern = r'(?im)^[ \t]*(?:ley[ \t]+)?(?:n[úu]m(?:ero)?\.?|no\.)[ \t]*:?[ \t]*39[ \t]*[-–][ \t]*25[ \t]*[.]?[ \t]*$'
+            starts = [(i,m) for i,p in enumerate(pages) for m in re.finditer(pattern,p['text'])]
+            if not starts: return None
+            if len(starts) != 1: return []
+            i,m = starts[0]
+            return [{**pages[i], 'text': pages[i]['text'][m.end():]}, *pages[i+1:]]
         # The official edition starts with a gazette index. Scope to the
         # actual promulgated law, not the index or its cited instruments.
         starts = [i for i, p in enumerate(pages) if re.search(r'(?im)^[ \t]*(?:ley[ \t]+)?n(?:[úu]m(?:ero)?\.?|o\.)[ \t]*:?[ \t]*4[ \t]*[-–][ \t]*23[ \t]*[.]?[ \t]*$', p['text'])]
@@ -168,12 +176,21 @@ def extract_thematic_law(data, url, number, query, articles):
             if score:
                 ranked.append((-score, page['page'], heading.group(1)))
     candidates = list(dict.fromkeys(a for _, _, a in sorted(ranked)))[:12]
+    # Prefer provisions on registry remedies when both the subject and remedy
+    # are explicit. This is retrieval guidance, not a competence conclusion.
+    if number == '4-23' and civil_registry_remedy(query):
+        candidates = list(dict.fromkeys(['107', '108', '191', '192', '193', '194'] + candidates))[:12]
     items = []
     for article in candidates:
         items.extend(extract_law(data, url, number, article, pages=pages))
         if len(items) >= 8:
             break
     return items[:8]
+
+
+def civil_registry_remedy(query):
+    folded = fold_text(query)
+    return bool(re.search(r'\b(?:act[ao]s? (?:de nacimiento|del estado civil)|registro (?:del estado civil|civil|de nacimiento)|partidas? de nacimiento)\b', folded) and re.search(r'\b(?:restablec\w*|habilit\w*|anul\w*|rectific\w*|cancel\w*|correcci\w*)\b', folded))
 
 
 async def recover_numbered_law(query, diagnostics=None):
@@ -237,7 +254,16 @@ async def recover_single_law(query, number, articles, diagnostics):
 
 async def recover_jce_regulation(query, articles, diagnostics):
     """Curated regulation, never label its articles as statutory provisions."""
-    recovered = await recover_document(JCE_REGULATION, allow_institutional_redirects=True)
+    # Two bounded attempts within the enclosing 25-second recovery budget.
+    for attempt in range(2):
+        try:
+            recovered = await asyncio.wait_for(recover_document(JCE_REGULATION, allow_institutional_redirects=True), 9)
+        except asyncio.TimeoutError:
+            recovered = {'status': 'SOURCE_ACCESS_FAILED', 'error_type': 'TimeoutError'}
+        transient = recovered.get('status') == 'SOURCE_ACCESS_FAILED' and (recovered.get('error_type') in {'TimeoutError', 'ReadTimeout', 'ConnectTimeout', 'ConnectError', 'ReadError'} or recovered.get('http_status') in {429, 502, 503, 504})
+        if not transient or attempt == 1:
+            break
+        diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'TRANSIENT_RETRY'})
     if recovered.get('status') != 'DOCUMENT_RECOVERED':
         diagnostics.append({'instrument': 'REGULATION_4-23', 'status': recovered.get('status', 'RECOVERY_FAILED')})
         return []
