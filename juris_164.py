@@ -778,16 +778,48 @@ async def extract_decision_passages(req: FoundationExtractionRequest) -> dict:
 
 # Request-local budget: optional archive enrichment must not discard primary rows.
 _scj_archive_deadline = ContextVar("scj_archive_deadline", default=None)
+# One speculative archive request per initial, unfiltered query. A short hedge
+# avoids contacting the archive when the primary returns immediately.
+_scj_shared_archive = ContextVar("scj_shared_archive", default=None)
+
+
+async def _shared_archive_request(query, allowed_host, validate_official_url):
+    shared = _scj_shared_archive.get()
+    if shared is not None and shared[0] == query:
+        shared[2].set()
+        return await asyncio.shield(shared[1])
+    return await _search_scj_official_archive(query, allowed_host, validate_official_url)
+
+
+async def _hedged_archive(query, wake):
+    try:
+        await asyncio.wait_for(wake.wait(), timeout=0.1)
+    except asyncio.TimeoutError:
+        pass
+    from app import allowed_host, validate_official_url
+    try:
+        return await asyncio.wait_for(
+            _search_scj_official_archive(query, allowed_host, validate_official_url),
+            timeout=20,
+        )
+    except asyncio.TimeoutError:
+        return {"status": "TIMEOUT", "search_url": SCJ_ARCHIVE_SEARCH_URL,
+                "search_executed": False, "results": []}
+    except (HTTPException, httpx.HTTPError) as exc:
+        return {"status": "ACCESS_FAILED", "search_url": SCJ_ARCHIVE_SEARCH_URL,
+                "search_executed": False, "results": [], "error_type": type(exc).__name__}
+
 
 
 async def _bounded_scj_archive(query, allowed_host, validate_official_url):
     deadline = _scj_archive_deadline.get()
-    budget = 8.0 if deadline is None else min(8.0, deadline - asyncio.get_running_loop().time() - 0.25)
+    cap = 20.5 if _scj_shared_archive.get() is not None else 8.0
+    budget = cap if deadline is None else min(cap, deadline - asyncio.get_running_loop().time() - 0.25)
     try:
         if budget <= 0:
             raise asyncio.TimeoutError
         return await asyncio.wait_for(
-            _search_scj_official_archive(query, allowed_host, validate_official_url),
+            _shared_archive_request(query, allowed_host, validate_official_url),
             timeout=budget,
         )
     except asyncio.TimeoutError:
@@ -1266,7 +1298,7 @@ async def _search_scj_single_query(
 
 async def _scj_archive_for_query(q):
     from app import allowed_host, validate_official_url, canonical_scj_identifier
-    archive = await _search_scj_official_archive(q, allowed_host, validate_official_url)
+    archive = await _shared_archive_request(q, allowed_host, validate_official_url)
     identifier = canonical_scj_identifier(q)
     if identifier:
         raw = archive.get("results", [])
@@ -1281,6 +1313,25 @@ async def _scj_archive_for_query(q):
 
 
 async def search_scj_candidates(
+    q: str, chamber: str | None = None, matter: str | None = None,
+    year_from: int | None = None, year_to: int | None = None, limit: int = 10,
+) -> dict:
+    if any((chamber, matter, year_from, year_to)) or len(q.strip()) < 2:
+        return await _search_scj_progressive(q, chamber, matter, year_from, year_to, limit)
+    query = " ".join(q.split())
+    wake = asyncio.Event()
+    task = asyncio.create_task(_hedged_archive(query, wake))
+    token = _scj_shared_archive.set((query, task, wake))
+    try:
+        return await _search_scj_progressive(query, chamber, matter, year_from, year_to, limit)
+    finally:
+        _scj_shared_archive.reset(token)
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _search_scj_progressive(
     q: str,
     chamber: str | None = None,
     matter: str | None = None,
@@ -1297,7 +1348,7 @@ async def search_scj_candidates(
     try:
         original = await _scj_primary_with_budget(
             q, chamber, matter, year_from, year_to, limit,
-            15 if not any((chamber, matter, year_from, year_to)) else 25,
+            25,
         )
     except asyncio.TimeoutError:
         original = {"query": q, "status": "TIMEOUT", "search_executed": False,
