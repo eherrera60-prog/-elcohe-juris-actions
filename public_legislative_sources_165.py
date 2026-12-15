@@ -6,7 +6,7 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit, parse_qs
 import httpx
-from normative_engine_165 import allowed_source, recover_document, extract_pages, locate_instrument_article, ARTICLE_HEADER, identify_instrument, INSTRUMENT_HEADER, locate_article
+from normative_engine_165 import allowed_source, recover_document, extract_pages, locate_instrument_article, ARTICLE_HEADER, identify_instrument, INSTRUMENT_HEADER, locate_article, separate_legislative_closure
 from scj_query_strategy_165 import fold_text
 
 CATALOGS = (
@@ -89,7 +89,7 @@ def gazette_scope(pages, url, number):
         if number != '4-23': return []
         # The official edition starts with a gazette index. Scope to the
         # actual promulgated law, not the index or its cited instruments.
-        starts = [i for i, p in enumerate(pages) if re.search(r'(?im)^\s*N[ÚU]MERO:\s*4-23\s*$', p['text'])]
+        starts = [i for i, p in enumerate(pages) if re.search(r'(?im)^[ \t]*(?:ley[ \t]+)?n(?:[úu]m(?:ero)?\.?|o\.)[ \t]*:?[ \t]*4[ \t]*[-–][ \t]*23[ \t]*[.]?[ \t]*$', p['text'])]
         if len(starts) != 1: return []
         return pages[starts[0]:]
     if url not in GAZETTE_LAWS.values():
@@ -123,14 +123,19 @@ def extract_law(data, url, number, article, *, pages=None):
     preamble = fold_text(' '.join(p['text'] for p in pages[:2]))
     if re.search(r'\b(?:anteproyecto|proyecto)\s+de\s+ley\b', preamble): return []
     scoped = gazette_scope(pages, url, number)
+    closure = separate_legislative_closure(scoped if scoped is not None else pages)
+    if scoped is not None:
+        scoped = closure['body_pages']
+    else:
+        pages = closure['body_pages']
     located = (locate_article(scoped, article, instrument_number=number) if scoped is not None
                else locate_instrument_article(pages, 'ley', number, article))
     candidates = located.get('candidates', [])
     if located.get('status') != 'ARTICLE_CANDIDATE' or len(candidates) != 1: return []
     c = candidates[0]
-    if c.get('truncated') or not c.get('following_article_detected') or not 1 <= len(c['text']) <= 4000: return []
+    if c.get('truncated') or (not c.get('following_article_detected') and not closure['closure_candidate_detected']) or not 1 <= len(c['text']) <= 4000: return []
     digest = hashlib.sha256(data).hexdigest()
-    return [{'id': f'PUBLIC-LAW-{number}-{article}-{digest[:16]}', 'title': f'Ley {number}', 'article': article,
+    return [{'id': f'PUBLIC-LAW-{number}-{article}-{digest[:16]}', 'title': f'Ley {number}', 'instrument_type': 'ley', 'article': article,
              'text': c['text'], 'source_url': url, 'start_page': c['start_page'], 'end_page': c['end_page'],
              'sha256': digest, 'verified': False, 'reference_kind': 'PUBLIC_DOCUMENT_EXTRACT',
              'public_bytes_matched': False, 'vigency_verified': False,
@@ -175,12 +180,16 @@ async def recover_numbered_law(query, diagnostics=None):
     diagnostics = diagnostics if diagnostics is not None else []
     folded = fold_text(query)
     laws = law_numbers(folded)
-    articles = list(dict.fromkeys(re.findall(r'\bart(?:iculo)?\.?\s+(\d+(?:-[a-z0-9]+)?)\b', folded)))
+    from normative_registry_165 import MULTI_ARTICLE_PATTERN
+    articles = list(dict.fromkeys(a.upper() for m in MULTI_ARTICLE_PATTERN.finditer(folded)
+                                  for a in re.findall(r'\d+(?:-[a-z0-9]+)?', m.group(1))))
     if not laws and re.search(r'\b(?:act[ao]s? (?:de nacimiento|del estado civil)|registro (?:del estado civil|civil|de nacimiento)|partidas? de nacimiento)\b', folded):
         laws = {'4-23', '39-25'}
     if not laws or len(laws) > 3 or re.search(r'\b(proyecto|anteproyecto)\b', folded): return []
     # Explicit article associations across instruments are ambiguous: fail closed.
     if re.search(r'\breglamento\b', folded):
+        if laws == {'4-23'} and len(list(LAW_REFERENCE.finditer(folded))) == 1 and not re.search(r'\b(?:codigo|constitucion|decreto|resolucion)\b', folded) and re.search(r'\breglamento\s+(?:de\s+aplicacion\s+)?(?:de\s+la\s+)?ley\b', folded):
+            return await recover_jce_regulation(query, articles, diagnostics)
         diagnostics.append({'status': 'REGULATION_REVIEW_REQUIRED', 'source_url': JCE_REGULATION})
         return []
     if articles and (len(laws) != 1 or re.search(r'\b(decreto|resolucion|codigo|constitucion)\b', folded)): return []
@@ -223,4 +232,34 @@ async def recover_single_law(query, number, articles, diagnostics):
     items = await recover_urls(urls)
     if not items and number in KNOWN_LAWS:
         items = await recover_urls(await discover_urls())
+    return items
+
+
+async def recover_jce_regulation(query, articles, diagnostics):
+    """Curated regulation, never label its articles as statutory provisions."""
+    recovered = await recover_document(JCE_REGULATION, allow_institutional_redirects=True)
+    if recovered.get('status') != 'DOCUMENT_RECOVERED':
+        diagnostics.append({'instrument': 'REGULATION_4-23', 'status': recovered.get('status', 'RECOVERY_FAILED')})
+        return []
+    def extract():
+        data = recovered['content']
+        pages = extract_pages(data)
+        preamble = fold_text(' '.join(p['text'] for p in pages[:4]))
+        if not re.search(r'reglamento\s+de\s+aplicacion', preamble) or '4-23' not in law_numbers(preamble) or re.search(r'\b(?:anteproyecto|proyecto)\b', preamble):
+            return []
+        targets = articles
+        digest = hashlib.sha256(data).hexdigest()
+        items = []
+        for article in targets[:8]:
+            result = locate_article(pages, article)
+            candidates = result.get('candidates', [])
+            if result.get('status') != 'ARTICLE_CANDIDATE' or len(candidates) != 1:
+                continue
+            c = candidates[0]
+            if c.get('truncated') or not c.get('following_article_detected') or not 1 <= len(c['text']) <= 4000:
+                continue
+            items.append({'id': f'PUBLIC-REGULATION-4-23-{article}-{digest[:16]}', 'title': 'Reglamento de aplicación de la Ley 4-23', 'instrument_type': 'reglamento', 'article': article, 'text': c['text'], 'source_url': JCE_REGULATION, 'start_page': c['start_page'], 'end_page': c['end_page'], 'sha256': digest, 'verified': False, 'reference_kind': 'PUBLIC_DOCUMENT_EXTRACT', 'public_bytes_matched': False, 'vigency_verified': False, 'notice': 'Reglamento candidato; fidelidad, vigencia y aplicabilidad pendientes de cotejo.'})
+        return items
+    items = await asyncio.to_thread(extract)
+    diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'ARTICLE_CANDIDATES' if items else 'NO_DELIMITED_ARTICLES', 'count': len(items)})
     return items

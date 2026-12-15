@@ -203,6 +203,7 @@ def audit_reference_coverage(output, evidence):
     """Conservative citation screening, never a semantic certification."""
     import re
     from public_legislative_sources_165 import law_numbers
+    from normative_registry_165 import MULTI_ARTICLE_PATTERN
     cited = set(output['evidence_ids'])
     items = [e for e in evidence if e['id'] in cited]
     pattern = r'\b(?:TC/\d{4}/\d{2,4}|TSE/\d{4}/\d{2,4}|SCJ-[A-Z]+-\d{2}-\d+)\b'
@@ -211,6 +212,18 @@ def audit_reference_coverage(output, evidence):
     decisions = set(re.findall(pattern, answer.upper()))
     titles = ' '.join(e.get('title', '') for e in items)
     missing = sorted((laws - law_numbers(titles)) | (decisions - set(re.findall(pattern, titles.upper()))))
+    # Check explicit article-to-law associations, not merely the law title.
+    for match in MULTI_ARTICLE_PATTERN.finditer(answer):
+        tail = answer[match.end():]
+        association = re.match(r'\s+de\s+la\s+ley\s+(?:(?:n[úu]m(?:ero)?|no)\.?\s*)?\d+(?:[-–]\d+|\s+de\s+\d{4})', tail, re.I)
+        if not association:
+            continue
+        numbers = law_numbers(association.group())
+        for number in numbers:
+            for article in re.findall(r'\d+(?:-[a-z0-9]+)?', match.group(1), re.I):
+                if not any(number in law_numbers(e.get('title', '')) and e.get('instrument_type') != 'reglamento' and not re.search(r'\breglamento\b', e.get('title', ''), re.I) and str(e.get('article', e.get('article_candidate', ''))).upper() == article.upper() and e.get('text') for e in items):
+                    missing.append(f'{number}:art.{article}')
+    missing = sorted(set(missing))
     return {'status': 'REVIEW_REQUIRED' if missing else 'REFERENCE_SCREEN_COMPLETE',
             'unmatched_references': missing, 'semantic_verified': False}
 
