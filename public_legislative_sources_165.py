@@ -2,11 +2,16 @@
 import asyncio
 import hashlib
 import logging
+import os
+import json
+import time
+import tempfile
+from pathlib import Path
 import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit, parse_qs
 import httpx
-from normative_engine_165 import allowed_source, recover_document, extract_pages, locate_instrument_article, ARTICLE_HEADER, identify_instrument, INSTRUMENT_HEADER, locate_article, separate_legislative_closure
+from normative_engine_165 import MAX_BYTES, allowed_source, recover_document, extract_pages, locate_instrument_article, ARTICLE_HEADER, identify_instrument, INSTRUMENT_HEADER, locate_article, separate_legislative_closure
 from scj_query_strategy_165 import fold_text
 
 CATALOGS = (
@@ -43,6 +48,57 @@ def law_numbers(text):
     return {f"{m[0]}-{(m[1] or m[2])[-2:]}" for m in LAW_REFERENCE.findall(fold_text(text))}
 
 JCE_REGULATION = 'https://jce.gob.do/DesktopModules/Bring2mind/DMX/Download.aspx?Command=Core_Download&EntryId=31821&PortalId=1&TabId=190&language=es-ES'
+
+
+# Only curated public URLs are eligible. No user query or private registry data
+# is persisted. A dedicated operator-controlled directory enables reuse across
+# processes; durable storage across deployments depends on the hosting volume.
+def _cache_path(url):
+    root = os.environ.get('ELCOHE_PUBLIC_PDF_CACHE_DIR')
+    if not root or url not in {*KNOWN_LAWS.values(), JCE_REGULATION} or not allowed_source(url):
+        return None
+    return Path(root) / (hashlib.sha256(url.encode()).hexdigest() + '.json')
+
+
+def _read_cached_pdf(url):
+    path = _cache_path(url)
+    if path is None:
+        return None
+    try:
+        # One atomic envelope per curated URL; bounded reads and age.
+        with path.open('rb') as stream:
+            raw = stream.read(2 * MAX_BYTES + 4096)
+        record = json.loads(raw)
+        age = time.time() - record['retrieved_at']
+        if record['url'] != url or not 0 <= age <= 7 * 86400:
+            return None
+        data = bytes.fromhex(record['pdf'])
+        if not data.startswith(b'%PDF-') or len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != record['sha256']:
+            return None
+        return data
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
+def _store_cached_pdf(url, data):
+    path = _cache_path(url)
+    if path is None or not data.startswith(b'%PDF-') or len(data) > MAX_BYTES:
+        return
+    tmp = None
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            tmp = stream.name
+            stream.write(json.dumps({'url': url, 'retrieved_at': time.time(), 'sha256': hashlib.sha256(data).hexdigest(), 'pdf': data.hex()}).encode())
+        os.replace(tmp, path)
+    except OSError:
+        logging.getLogger(__name__).warning('public_pdf_cache_write_failed')
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def document_link(url):
@@ -231,10 +287,17 @@ async def recover_single_law(query, number, articles, diagnostics):
             if url in attempted: continue
             attempted.add(url)
             try:
+                cached = await asyncio.to_thread(_read_cached_pdf, url)
+                if cached is not None:
+                    items = await asyncio.to_thread(extract_thematic_law, cached, url, number, query, articles)
+                    if items:
+                        diagnostics.append({'law': number, 'status': 'PUBLIC_CACHE_HIT', 'count': len(items)})
+                        return items
                 recovered = await recover_document(url, allow_institutional_redirects=True)
                 if recovered.get('status') == 'DOCUMENT_RECOVERED':
                     items = await asyncio.to_thread(extract_thematic_law, recovered['content'], url, number, query, articles)
                     if items:
+                        await asyncio.to_thread(_store_cached_pdf, url, recovered['content'])
                         diagnostics.append({'law': number, 'status': 'ARTICLE_CANDIDATES', 'count': len(items)})
                         return items
                     diagnostics.append({'law': number, 'status': 'NO_DELIMITED_ARTICLES'})
@@ -254,21 +317,7 @@ async def recover_single_law(query, number, articles, diagnostics):
 
 async def recover_jce_regulation(query, articles, diagnostics):
     """Curated regulation, never label its articles as statutory provisions."""
-    # Two bounded attempts within the enclosing 25-second recovery budget.
-    for attempt in range(2):
-        try:
-            recovered = await asyncio.wait_for(recover_document(JCE_REGULATION, allow_institutional_redirects=True), 9)
-        except asyncio.TimeoutError:
-            recovered = {'status': 'SOURCE_ACCESS_FAILED', 'error_type': 'TimeoutError'}
-        transient = recovered.get('status') == 'SOURCE_ACCESS_FAILED' and (recovered.get('error_type') in {'TimeoutError', 'ReadTimeout', 'ConnectTimeout', 'ConnectError', 'ReadError'} or recovered.get('http_status') in {429, 502, 503, 504})
-        if not transient or attempt == 1:
-            break
-        diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'TRANSIENT_RETRY'})
-    if recovered.get('status') != 'DOCUMENT_RECOVERED':
-        diagnostics.append({'instrument': 'REGULATION_4-23', 'status': recovered.get('status', 'RECOVERY_FAILED')})
-        return []
-    def extract():
-        data = recovered['content']
+    def extract(data):
         pages = extract_pages(data)
         preamble = fold_text(' '.join(p['text'] for p in pages[:4]))
         if not re.search(r'reglamento\s+de\s+aplicacion', preamble) or '4-23' not in law_numbers(preamble) or re.search(r'\b(?:anteproyecto|proyecto)\b', preamble):
@@ -286,6 +335,27 @@ async def recover_jce_regulation(query, articles, diagnostics):
                 continue
             items.append({'id': f'PUBLIC-REGULATION-4-23-{article}-{digest[:16]}', 'title': 'Reglamento de aplicación de la Ley 4-23', 'instrument_type': 'reglamento', 'instrument_number': '4-23', 'article': article, 'text': c['text'], 'source_url': JCE_REGULATION, 'start_page': c['start_page'], 'end_page': c['end_page'], 'sha256': digest, 'verified': False, 'reference_kind': 'PUBLIC_DOCUMENT_EXTRACT', 'public_bytes_matched': False, 'vigency_verified': False, 'notice': 'Reglamento candidato; fidelidad, vigencia y aplicabilidad pendientes de cotejo.'})
         return items
-    items = await asyncio.to_thread(extract)
+    cached = await asyncio.to_thread(_read_cached_pdf, JCE_REGULATION)
+    if cached is not None:
+        items = await asyncio.to_thread(extract, cached)
+        if items:
+            diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'PUBLIC_CACHE_HIT', 'count': len(items)})
+            return items
+    # Two bounded attempts within the enclosing 25-second recovery budget.
+    for attempt in range(2):
+        try:
+            recovered = await asyncio.wait_for(recover_document(JCE_REGULATION, allow_institutional_redirects=True), 9)
+        except asyncio.TimeoutError:
+            recovered = {'status': 'SOURCE_ACCESS_FAILED', 'error_type': 'TimeoutError'}
+        transient = recovered.get('status') == 'SOURCE_ACCESS_FAILED' and (recovered.get('error_type') in {'TimeoutError', 'ReadTimeout', 'ConnectTimeout', 'ConnectError', 'ReadError'} or recovered.get('http_status') in {429, 502, 503, 504})
+        if not transient or attempt == 1:
+            break
+        diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'TRANSIENT_RETRY'})
+    if recovered.get('status') != 'DOCUMENT_RECOVERED':
+        diagnostics.append({'instrument': 'REGULATION_4-23', 'status': recovered.get('status', 'RECOVERY_FAILED')})
+        return []
+    items = await asyncio.to_thread(extract, recovered['content'])
+    if items:
+        await asyncio.to_thread(_store_cached_pdf, JCE_REGULATION, recovered['content'])
     diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'ARTICLE_CANDIDATES' if items else 'NO_DELIMITED_ARTICLES', 'count': len(items)})
     return items
