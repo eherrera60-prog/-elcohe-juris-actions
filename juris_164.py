@@ -1,7 +1,9 @@
 """Official SCJ search and page-anchored extraction for ELCOHE-JURIS RD 1.6.4."""
 from __future__ import annotations
 
+import asyncio
 import json
+from contextvars import ContextVar
 import re
 from urllib.parse import parse_qs, urljoin, urlparse
 
@@ -774,6 +776,41 @@ async def extract_decision_passages(req: FoundationExtractionRequest) -> dict:
     return _foundation_payload(req, doc, extracted)
 
 
+# Request-local budget: optional archive enrichment must not discard primary rows.
+_scj_archive_deadline = ContextVar("scj_archive_deadline", default=None)
+
+
+async def _bounded_scj_archive(query, allowed_host, validate_official_url):
+    deadline = _scj_archive_deadline.get()
+    budget = 8.0 if deadline is None else min(8.0, deadline - asyncio.get_running_loop().time() - 0.25)
+    try:
+        if budget <= 0:
+            raise asyncio.TimeoutError
+        return await asyncio.wait_for(
+            _search_scj_official_archive(query, allowed_host, validate_official_url),
+            timeout=budget,
+        )
+    except asyncio.TimeoutError:
+        return {"status": "TIMEOUT", "search_url": SCJ_ARCHIVE_SEARCH_URL,
+                "search_executed": False, "results": [],
+                "message": "Presupuesto temporal del archivo institucional agotado."}
+    except (HTTPException, httpx.HTTPError) as exc:
+        return {"status": "ACCESS_FAILED", "search_url": SCJ_ARCHIVE_SEARCH_URL,
+                "search_executed": False, "results": [], "error_type": type(exc).__name__,
+                "message": "No fue posible consultar el archivo institucional."}
+
+
+async def _scj_primary_with_budget(q, chamber, matter, year_from, year_to, limit, budget):
+    token = _scj_archive_deadline.set(asyncio.get_running_loop().time() + budget)
+    try:
+        return await asyncio.wait_for(
+            _search_scj_single_query(q, chamber, matter, year_from, year_to, limit),
+            timeout=budget,
+        )
+    finally:
+        _scj_archive_deadline.reset(token)
+
+
 async def _search_scj_single_query(
     q: str,
     chamber: str | None = None,
@@ -987,7 +1024,7 @@ async def _search_scj_single_query(
         candidate for candidate in results if not candidate.get("source_url")
     ]
     if candidates_missing_links:
-        archive = await _search_scj_official_archive(
+        archive = await _bounded_scj_archive(
             normalized_query, allowed_host, validate_official_url
         )
         response_data["search_executed"] = True
@@ -1085,11 +1122,11 @@ async def _search_scj_single_query(
         )
     else:
         archive = None
-        if True:
+        if not any((chamber, matter, year_from, year_to)):
             # El archivo institucional es una fuente alternativa.
             # Sus candidatos requieren verificar posteriormente
             # sala, materia, fecha y pertinencia jurídica.
-            archive = await _search_scj_official_archive(
+            archive = await _bounded_scj_archive(
                 normalized_query, allowed_host, validate_official_url
             )
             response_data["search_executed"] = True
@@ -1194,7 +1231,7 @@ async def _search_scj_single_query(
             else:
                 status = (
                     archive_status
-                    if archive_status in {"ACCESS_FAILED", "EXTRACTION_FAILED"}
+                    if archive_status in {"ACCESS_FAILED", "EXTRACTION_FAILED", "TIMEOUT"}
                     else "EXTRACTION_FAILED"
                 )
                 message = (
@@ -1258,9 +1295,9 @@ async def search_scj_candidates(
     deadline = asyncio.get_running_loop().time() + 35
     primary_error = None
     try:
-        original = await asyncio.wait_for(
-            _search_scj_single_query(q, chamber, matter, year_from, year_to, limit),
-            timeout=15 if not any((chamber, matter, year_from, year_to)) else 25,
+        original = await _scj_primary_with_budget(
+            q, chamber, matter, year_from, year_to, limit,
+            15 if not any((chamber, matter, year_from, year_to)) else 25,
         )
     except asyncio.TimeoutError:
         original = {"query": q, "status": "TIMEOUT", "search_executed": False,
@@ -1346,12 +1383,8 @@ async def search_scj_candidates(
             break
 
         try:
-            result = await asyncio.wait_for(
-                _search_scj_single_query(
-                    variant, chamber, matter,
-                    year_from, year_to, limit
-                ),
-                timeout=remaining,
+            result = await _scj_primary_with_budget(
+                variant, chamber, matter, year_from, year_to, limit, remaining,
             )
         except asyncio.TimeoutError:
             attempts.append({
