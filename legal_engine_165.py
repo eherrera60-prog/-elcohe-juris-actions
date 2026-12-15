@@ -521,6 +521,35 @@ async def search_external_jurisprudence(query,limit=3):
     }
 
 
+def reconcile_public_normative_context(context):
+    """Report combined recovery separately from registry and verification status."""
+    norm = context.get("normative_evidence") or {}
+    extracts = context.get("public_document_extracts", [])
+    def key(item):
+        return (str(item.get("instrument_type", "")).lower(),
+                str(item.get("instrument_number", "")), str(item.get("article", "")).upper())
+    refs = norm.get("references") or norm.get("unresolved_references") or []
+    # A regulation explicitly recovered by the dedicated route is not the law.
+    from public_legislative_sources_165 import law_numbers
+    from scj_query_strategy_165 import fold_text
+    import re
+    query = fold_text(context.get("query", ""))
+    if (law_numbers(query) == {"4-23"} and
+            re.search(r"\breglamento\s+(?:de\s+aplicacion\s+)?(?:de\s+la\s+)?ley\b", query)
+            and len(re.findall(r"\bley\b", query)) == 1):
+        refs = [{**r, "instrument_type": "reglamento"} if key(r)[:2] == ("ley", "4-23") else r for r in refs]
+    public = {key(e): e for e in extracts if e.get("instrument_number") and e.get("text")}
+    registry = {key(e) for e in norm.get("items", []) if e.get("text")}
+    resolved = [{**r, "public_evidence_id": public[key(r)]["id"]} for r in refs if key(r) in public]
+    missing = [r for r in refs if key(r) not in public and key(r) not in registry]
+    status = ("PARTIAL_DOCUMENTARY_RECOVERY" if missing else "DOCUMENTARY_CANDIDATES_RECOVERED") if extracts or registry else "NO_DOCUMENTARY_CANDIDATES"
+    context["normative_recovery_summary"] = {
+        "status": status, "registry_status": norm.get("status"),
+        "public_candidate_count": len(extracts), "public_resolved_references": resolved,
+        "unresolved_references": missing, "official_source_verified": False,
+        "vigency_verified": False, "review_required": True}
+
+
 async def attach_public_normative_context(context, query, selected_mode):
     """Shared public-only retrieval; never export internal registry contents."""
     import asyncio
@@ -779,6 +808,9 @@ async def prepare_context_integrated(
         context["adversarial_review"]["structural_validator_executed"] = False
 
     await attach_public_normative_context(context, query, selected_mode)
+
+    if selected_mode != "ADVERSARIAL":
+        reconcile_public_normative_context(context)
 
     from legal_audit_165 import prepare_audit
     context["legal_audit"] = prepare_audit(context)

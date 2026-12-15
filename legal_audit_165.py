@@ -28,6 +28,10 @@ def evidence_identifier(kind, record):
             "reviewed_sha256", "truncated"
         )
 
+    elif kind == "PUBLIC_NORMATIVE":
+        fields = ("id", "instrument_type", "instrument_number", "title",
+                  "article", "sha256", "source_url", "start_page", "end_page", "text")
+
     elif kind == "NORMATIVE_PAGE":
         fields = ("instrument_type", "instrument_number", "version_id",
                   "document_sha256", "page", "text", "text_truncated")
@@ -104,6 +108,14 @@ def _build_evidence_catalog_base(context):
             "vigency_verified": False,
             "legal_applicability_verified": False
         })
+
+    for item in context.get("public_document_extracts", []):
+        if (item.get("reference_kind") == "PUBLIC_DOCUMENT_EXTRACT"
+                and item.get("id") and item.get("sha256") and item.get("text")):
+            add("PUBLIC_NORMATIVE", item, {
+                "documentary_reference": True, "article_verified": False,
+                "official_source_verified": False, "vigency_verified": False,
+                "legal_applicability_verified": False})
 
     jurisprudence = context.get("jurisprudential_evidence",{})
 
@@ -398,7 +410,7 @@ def evaluate_documentary_claim(claim, found):
     if kind == "NORMATIVE_VALIDITY":
         normative = [
             item for item in found
-            if item["kind"] == "NORMATIVE"
+            if item["kind"] in {"NORMATIVE", "PUBLIC_NORMATIVE"}
         ]
 
         if not normative:

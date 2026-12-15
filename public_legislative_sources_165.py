@@ -133,9 +133,9 @@ def extract_law(data, url, number, article, *, pages=None):
     candidates = located.get('candidates', [])
     if located.get('status') != 'ARTICLE_CANDIDATE' or len(candidates) != 1: return []
     c = candidates[0]
-    if c.get('truncated') or (not c.get('following_article_detected') and not closure['closure_candidate_detected']) or not 1 <= len(c['text']) <= 4000: return []
+    if c.get('truncated') or (not c.get('following_article_detected') and not closure['closure_candidate_detected']) or not 1 <= len(c['text']) <= 12000: return []
     digest = hashlib.sha256(data).hexdigest()
-    return [{'id': f'PUBLIC-LAW-{number}-{article}-{digest[:16]}', 'title': f'Ley {number}', 'instrument_type': 'ley', 'article': article,
+    return [{'id': f'PUBLIC-LAW-{number}-{article}-{digest[:16]}', 'title': f'Ley {number}', 'instrument_type': 'ley', 'instrument_number': number, 'article': article,
              'text': c['text'], 'source_url': url, 'start_page': c['start_page'], 'end_page': c['end_page'],
              'sha256': digest, 'verified': False, 'reference_kind': 'PUBLIC_DOCUMENT_EXTRACT',
              'public_bytes_matched': False, 'vigency_verified': False,
@@ -258,7 +258,7 @@ async def recover_jce_regulation(query, articles, diagnostics):
             c = candidates[0]
             if c.get('truncated') or not c.get('following_article_detected') or not 1 <= len(c['text']) <= 4000:
                 continue
-            items.append({'id': f'PUBLIC-REGULATION-4-23-{article}-{digest[:16]}', 'title': 'Reglamento de aplicación de la Ley 4-23', 'instrument_type': 'reglamento', 'article': article, 'text': c['text'], 'source_url': JCE_REGULATION, 'start_page': c['start_page'], 'end_page': c['end_page'], 'sha256': digest, 'verified': False, 'reference_kind': 'PUBLIC_DOCUMENT_EXTRACT', 'public_bytes_matched': False, 'vigency_verified': False, 'notice': 'Reglamento candidato; fidelidad, vigencia y aplicabilidad pendientes de cotejo.'})
+            items.append({'id': f'PUBLIC-REGULATION-4-23-{article}-{digest[:16]}', 'title': 'Reglamento de aplicación de la Ley 4-23', 'instrument_type': 'reglamento', 'instrument_number': '4-23', 'article': article, 'text': c['text'], 'source_url': JCE_REGULATION, 'start_page': c['start_page'], 'end_page': c['end_page'], 'sha256': digest, 'verified': False, 'reference_kind': 'PUBLIC_DOCUMENT_EXTRACT', 'public_bytes_matched': False, 'vigency_verified': False, 'notice': 'Reglamento candidato; fidelidad, vigencia y aplicabilidad pendientes de cotejo.'})
         return items
     items = await asyncio.to_thread(extract)
     diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'ARTICLE_CANDIDATES' if items else 'NO_DELIMITED_ARTICLES', 'count': len(items)})
