@@ -307,6 +307,43 @@ def _scj_archive_candidates(
     return results
 
 
+def _scj_listing_pdf_candidates(listing, listing_url, allowed_host):
+    """Only explicit SCJ identifiers in official PDF paths; never guess URLs."""
+    from urllib.parse import unquote
+
+    pattern = re.compile(r"\bSCJ-[A-Z]{2}-(?:\d{2}|\d{4})-\d{3,5}\b", re.I)
+    seen = set()
+    results = []
+    for anchor in listing.find_all("a", href=True):
+        url = urljoin(listing_url, anchor["href"].strip())
+        parsed = urlparse(url)
+        if (parsed.scheme != "https" or not allowed_host(parsed.hostname)
+                or parsed.username or parsed.password
+                or not parsed.path.lower().endswith(".pdf")):
+            continue
+        numbers = {m.group(0).upper() for m in pattern.finditer(unquote(parsed.path))}
+        if len(numbers) != 1:
+            continue
+        number = next(iter(numbers))
+        if (number, url) in seen:
+            continue
+        seen.add((number, url))
+        results.append({"status": "CANDIDATE", "court": "SCJ",
+                        "decision_number": number, "source_url": url,
+                        "discovery_url": listing_url,
+                        "search_source": "OFFICIAL_JUDICIARY_LISTING",
+                        "source_status": "NOT_VERIFIED", "identity_status": "NOT_VERIFIED",
+                        "passage_status": "NOT_VERIFIED", "official_document_verified": False,
+                        "ratio_decidendi_verified": False})
+    return results
+
+
+def _scj_archive_incomplete(archive):
+    return (archive.get("status") not in {"CANDIDATES_FOUND", "NO_RESULTS_CONFIRMED", "NO_RELEVANT_CANDIDATES"}
+            or not archive.get("search_executed")
+            or bool(archive.get("article_failures")))
+
+
 async def _search_scj_official_archive(
     query: str,
     allowed_host,
@@ -386,7 +423,7 @@ async def _search_scj_official_archive(
                 if len(article_urls) >= MAX_SCJ_ARCHIVE_ARTICLES:
                     break
 
-            results = []
+            results = _scj_listing_pdf_candidates(listing, str(response.url), allowed_host)
             for article_url, fetch_url, title in article_urls:
                 try:
                     article_response = await official_request(
@@ -428,6 +465,7 @@ async def _search_scj_official_archive(
             "search_url": search_url,
             "results": results,
             "search_executed": True,
+            "article_failures": article_failures,
             "message": (
                 "El buscador institucional enlazó candidatos PDF. Verifique el "
                 "PDF oficial antes de confirmar identidad o contenido."
@@ -1119,15 +1157,20 @@ async def _search_scj_single_query(
                 primary_candidate["document_link_status"] = "AMBIGUOUS"
                 ambiguous_count += 1
             else:
-                primary_candidate["document_link_status"] = "NOT_FOUND"
+                primary_candidate["document_link_status"] = (
+                    "RECOVERY_INCOMPLETE" if _scj_archive_incomplete(archive) else "NOT_FOUND"
+                )
 
         response_data["archive_link_resolution"] = {
             "status": (
                 "LINKED" if linked_count == len(candidates_missing_links)
                 else "AMBIGUOUS" if ambiguous_count
                 else "PARTIAL" if linked_count
+                else "RECOVERY_INCOMPLETE" if _scj_archive_incomplete(archive)
                 else "NO_EXACT_MATCH"
             ),
+            "archive_status": archive.get("status"),
+            "archive_search_complete": not _scj_archive_incomplete(archive),
             "linked_candidate_count": linked_count,
             "unresolved_candidate_count": (
                 len(candidates_missing_links) - linked_count
