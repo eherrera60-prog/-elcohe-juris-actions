@@ -60,6 +60,8 @@ COMMON_RULES = [
     "Utilizar herramientas oficiales para verificar jurisprudencia.",
     "Distinguir hechos, argumentos, inferencias y conclusiones.",
     "Informar las limitaciones de evidencia y verificación.",
+    "Vincular cada afirmación jurídica concreta a su instrumento, artículo o decisión y pasaje; una coincidencia literal no acredita pertinencia ni vigencia.",
+    "Distinguir ley y reglamento, y error de ejecución registral de impugnación de la sentencia; no presumir competencia por similitud temática.",
     "Distinguir el texto revisado por el administrador de la "
     "verificacion independiente de fidelidad, autenticidad y vigencia.",
     'La evaluacion normativa organiza evidencias y fechas, pero no acredita por si sola autenticidad, vigencia ni aplicabilidad temporal.',

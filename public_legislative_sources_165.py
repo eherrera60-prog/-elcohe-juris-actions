@@ -4,7 +4,7 @@ import hashlib
 import logging
 import re
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, parse_qs
 import httpx
 from normative_engine_165 import allowed_source, recover_document, extract_pages, locate_instrument_article, ARTICLE_HEADER, identify_instrument, INSTRUMENT_HEADER, locate_article
 from scj_query_strategy_165 import fold_text
@@ -13,10 +13,15 @@ CATALOGS = (
     'https://www.bibliotecadelcongreso.gob.do/recursos.htm',
     'https://www.consultoria.gov.do/',
     'https://poderjudicial.gob.do/sobre-nosotros/normativa-del-poder-judicial/',
+    'https://tse.do/transparencia/base-legal-de-la-institucion/leyes-de-la-institucion/',
 )
 # Institutional gazette endpoint identified independently; runtime still checks PDF and boundaries.
 GAZETTE_LAWS = {'834-78': 'https://www.consultoria.gov.do/api/document/3313564'}
-KNOWN_LAWS = {**GAZETTE_LAWS, '137-11': 'https://tribunalsitestorage.blob.core.windows.net/media/3561/ley_137-11.pdf'}
+KNOWN_LAWS = {**GAZETTE_LAWS,
+    '4-23': 'https://tse.do/wp-content/uploads/2023/06/Ley-No.-4-23-Orgnica-de-los-Actos-del-Estado-Civil-G.O.-1-64.pdf',
+    '39-25': 'https://tse.do/wp-content/uploads/2023/06/Ley-num.-39-25-Organica-del-Tribunal-Superior-Electoral.pdf',
+    '20-23': 'https://tse.do/wp-content/uploads/2023/06/Ley-nm.-20-23-Orgnica-del-Rgimen-Electoral.pdf',
+    '137-11': 'https://tribunalsitestorage.blob.core.windows.net/media/3561/ley_137-11.pdf'}
 
 class Links(HTMLParser):
     def __init__(self):
@@ -37,14 +42,29 @@ LAW_REFERENCE = re.compile(r"\bley\s+(?:(?:num(?:ero)?\.?|no\.?)\s*)?" + LAW_NUM
 def law_numbers(text):
     return {f"{m[0]}-{(m[1] or m[2])[-2:]}" for m in LAW_REFERENCE.findall(fold_text(text))}
 
+JCE_REGULATION = 'https://jce.gob.do/DesktopModules/Bring2mind/DMX/Download.aspx?Command=Core_Download&EntryId=31821&PortalId=1&TabId=190&language=es-ES'
+
+
+def document_link(url):
+    if not allowed_source(url):
+        return False
+    p = urlsplit(url)
+    return p.path.lower().endswith('.pdf') or (
+        p.hostname in {'jce.gob.do', 'www.jce.gob.do'}
+        and p.path.lower() == '/desktopmodules/bring2mind/dmx/download.aspx'
+        and parse_qs(p.query).get('Command') == ['Core_Download']
+        and len(parse_qs(p.query).get('EntryId', [])) == 1
+        and parse_qs(p.query)['EntryId'][0].isdigit())
+
+
 def candidate_links(html, base, number):
     parser = Links(); parser.feed(html)
     urls = []
     for href, label in parser.links:
         label = fold_text(label)
-        if number not in law_numbers(label) or re.search(r'\b(proyecto|anteproyecto|iniciativa)\b', label): continue
+        if number not in law_numbers(label) or re.search(r'\b(proyecto|anteproyecto|iniciativa|reglamento)\b', label): continue
         url = urljoin(base, href)
-        if allowed_source(url) and urlsplit(url).path.lower().endswith('.pdf') and url not in urls:
+        if document_link(url) and url not in urls:
             urls.append(url)
     return urls[:2]
 
@@ -65,6 +85,13 @@ async def discover(base, number):
 
 def gazette_scope(pages, url, number):
     """Scope a curated gazette to a unique historical law heading, never the whole issue."""
+    if url == KNOWN_LAWS['4-23']:
+        if number != '4-23': return []
+        # The official edition starts with a gazette index. Scope to the
+        # actual promulgated law, not the index or its cited instruments.
+        starts = [i for i, p in enumerate(pages) if re.search(r'(?im)^\s*N[ÚU]MERO:\s*4-23\s*$', p['text'])]
+        if len(starts) != 1: return []
+        return pages[starts[0]:]
     if url not in GAZETTE_LAWS.values():
         return None
     if GAZETTE_LAWS.get(number) != url:
@@ -149,8 +176,13 @@ async def recover_numbered_law(query, diagnostics=None):
     folded = fold_text(query)
     laws = law_numbers(folded)
     articles = list(dict.fromkeys(re.findall(r'\bart(?:iculo)?\.?\s+(\d+(?:-[a-z0-9]+)?)\b', folded)))
+    if not laws and re.search(r'\b(?:act[ao]s? (?:de nacimiento|del estado civil)|registro (?:del estado civil|civil|de nacimiento)|partidas? de nacimiento)\b', folded):
+        laws = {'4-23', '39-25'}
     if not laws or len(laws) > 3 or re.search(r'\b(proyecto|anteproyecto)\b', folded): return []
     # Explicit article associations across instruments are ambiguous: fail closed.
+    if re.search(r'\breglamento\b', folded):
+        diagnostics.append({'status': 'REGULATION_REVIEW_REQUIRED', 'source_url': JCE_REGULATION})
+        return []
     if articles and (len(laws) != 1 or re.search(r'\b(decreto|resolucion|codigo|constitucion)\b', folded)): return []
     if len(laws) > 1:
         groups = await asyncio.gather(*(recover_single_law(query, n, [], diagnostics) for n in sorted(laws)))

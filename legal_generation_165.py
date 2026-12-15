@@ -199,6 +199,22 @@ def validate_output(output, evidence, *, draft=False):
     return None
 
 
+def audit_reference_coverage(output, evidence):
+    """Conservative citation screening, never a semantic certification."""
+    import re
+    from public_legislative_sources_165 import law_numbers
+    cited = set(output['evidence_ids'])
+    items = [e for e in evidence if e['id'] in cited]
+    pattern = r'\b(?:TC/\d{4}/\d{2,4}|TSE/\d{4}/\d{2,4}|SCJ-[A-Z]+-\d{2}-\d+)\b'
+    answer = output['text']
+    laws = law_numbers(answer)
+    decisions = set(re.findall(pattern, answer.upper()))
+    titles = ' '.join(e.get('title', '') for e in items)
+    missing = sorted((laws - law_numbers(titles)) | (decisions - set(re.findall(pattern, titles.upper()))))
+    return {'status': 'REVIEW_REQUIRED' if missing else 'REFERENCE_SCREEN_COMPLETE',
+            'unmatched_references': missing, 'semantic_verified': False}
+
+
 def audit_documentary_links(output, evidence):
     """Check literal support, not legal entailment or vigency."""
     by_id = {e['id']: e for e in evidence}
@@ -289,9 +305,12 @@ async def generate_pilot(context, actor, consent=False, *, draft=False):
         documentary_audit = audit_documentary_links(output, evidence)
         if documentary_audit['status'] == 'INVALID_LINKS' or any(not c['literal_match'] for c in documentary_audit['checks']):
             return failed('DOCUMENTARY_LINK_MISMATCH')
+        reference_audit = audit_reference_coverage(output, evidence)
+        if draft and reference_audit['unmatched_references']:
+            return failed('UNSUPPORTED_LEGAL_REFERENCE')
         ids = output['evidence_ids']
         answer = output['text']
-        return {'status':'PILOT_GENERATED','generation_executed':True,'text':answer,'evidence_ids':ids,'review_required':True,'semantic_verification_executed':False,'documentary_audit':documentary_audit,'draft':draft}
+        return {'status':'PILOT_GENERATED','generation_executed':True,'text':answer,'evidence_ids':ids,'review_required':True,'semantic_verification_executed':False,'documentary_audit':documentary_audit,'reference_audit':reference_audit,'draft':draft}
     except httpx.TimeoutException:
         return failed("PROVIDER_TIMEOUT")
     except httpx.HTTPStatusError as exc:

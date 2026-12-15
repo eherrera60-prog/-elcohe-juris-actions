@@ -28,6 +28,10 @@ OFFICIAL_HOSTS = frozenset(OFFICIAL_HOSTS) | frozenset({
     "tribunalconstitucional.gob.do",
     "www.tribunalconstitucional.gob.do",
     "www.poderjudicial.gob.do",
+    "tse.do",
+    "www.tse.do",
+    "jce.gob.do",
+    "www.jce.gob.do",
 })
 
 MAX_BYTES = 25 * 1024 * 1024
