@@ -165,8 +165,8 @@ def _bounded_gazette_pages(pages, start, offset):
 
 def gazette_scope(pages, url, number):
     """Scope a curated gazette to a unique historical law heading, never the whole issue."""
-    if url in (KNOWN_LAWS['4-23'], KNOWN_LAWS['39-25']):
-        if KNOWN_LAWS.get(number) != url: return []
+    if url in (KNOWN_LAWS['4-23'], KNOWN_LAWS['39-25'], *ALTERNATE_LAWS['39-25']):
+        if url not in (KNOWN_LAWS.get(number), *ALTERNATE_LAWS.get(number, ())): return []
         if number == '39-25':
             # Accept a unique standalone promulgation heading, not a citation.
             pattern = r'(?im)^[ \t]*(?:ley[ \t]+(?:org[aá]nica[ \t]+)?)?(?:n[úu]m(?:ero)?\.?|no\.|n[°º])[ \t]*:?[ \t]*39[ \t]*[-–][ \t]*25[ \t]*[.]?(?:[ \t]*[,.:–—-]?[ \t]*org[aá]nica[ \t]+del[ \t]+tribunal[ \t]+superior[ \t]+electoral)?[ \t]*$'

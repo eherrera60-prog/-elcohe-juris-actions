@@ -3350,6 +3350,30 @@ def normative_modification_links(number, article):
     return links
 
 
+def rank_historical_pages(pages, articles, limit=6):
+    """Rank documentary pages by nearby numbered headings, not inferred text."""
+    from normative_engine_165 import ARTICLE_HEADER
+    targets = [int(a) for a in articles if str(a).isdigit()]
+    if not targets:
+        return pages[:limit]
+    selected = []
+    for target in targets:
+        ranked = []
+        for page in pages:
+            numbers = [int(m.group(1)) for m in ARTICLE_HEADER.finditer(page.get("text", ""))
+                       if m.group(1).isdigit()]
+            if numbers:
+                distance = min(abs(n - target) for n in numbers)
+                ranked.append((distance, page["page"], page))
+        if ranked:
+            _, anchor, best = min(ranked, key=lambda x: x[:2])
+            neighbors = [p for p in pages if p.get("version_id") == best.get("version_id")
+                         and abs(p["page"] - anchor) <= 1]
+            selected.extend(sorted(neighbors, key=lambda p: (abs(p["page"]-anchor), p["page"])))
+    unique = {(p.get("version_id"), p["page"]): p for p in selected}
+    return list(unique.values())[:limit] or pages[:limit]
+
+
 def retrieve_normative_context(query, actor):
     from scj_query_strategy_165 import legal_routes
     routes = legal_routes(query)
@@ -3384,7 +3408,12 @@ def retrieve_normative_context(query, actor):
     historical_numbers = {r.get("instrument_number") for r in response.get("unresolved_references", [])
                           if r.get("instrument_type") == "ley" and r.get("instrument_number") in {"834", "845"}}
     for number in sorted(historical_numbers):
-        for page in recover_normative_page_candidates(f"Ley {number}", actor, 6):
+        articles = [r.get("article") for r in response.get("unresolved_references", [])
+                    if r.get("instrument_number") == number]
+        candidates = recover_normative_page_candidates(f"Ley {number}", actor, 50)
+        candidates = [p for p in candidates if p.get("instrument_type") == "ley"
+                      and p.get("instrument_number") == number]
+        for page in rank_historical_pages(candidates, articles):
             key = (page.get("version_id"), page.get("page"))
             if (page.get("instrument_type") == "ley" and page.get("instrument_number") == number
                     and key not in seen_pages and len(pages) < 12):
