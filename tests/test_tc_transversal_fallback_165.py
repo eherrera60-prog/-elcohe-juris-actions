@@ -33,3 +33,21 @@ def test_tc_failed_alternative_not_confirmed_absence(monkeypatch):
     monkeypatch.setattr(juris_164, "search_scj_candidates", AsyncMock(return_value=response("NO_RESULTS_CONFIRMED")))
     result = asyncio.run(search_external_jurisprudence("Acción oblicua y acción pauliana"))
     assert result["searches"][0]["status"] == "ACCESS_FAILED"
+
+
+def test_tc_server_failure_does_not_prevent_alternative(monkeypatch):
+    from fastapi import HTTPException
+    tc = AsyncMock(side_effect=[HTTPException(503), response('CANDIDATES_FOUND', [{'decision_number': 'TC/9999/26'}])])
+    monkeypatch.setattr(app, '_search_tc_candidates', tc)
+    monkeypatch.setattr(juris_164, 'search_scj_candidates', AsyncMock(return_value=response('NO_RESULTS_CONFIRMED')))
+    result = asyncio.run(search_external_jurisprudence('Acción oblicua y acción pauliana'))
+    assert result['searches'][0]['query_attempts'][0]['status'] == 'ACCESS_FAILED'
+    assert result['searches'][0]['status'] == 'CANDIDATES_FOUND'
+
+
+def test_scj_archive_diagnostics_survive_integration(monkeypatch):
+    monkeypatch.setattr(app, '_search_tc_candidates', AsyncMock(return_value=response('NO_RESULTS_CONFIRMED')))
+    scj = {**response('ACCESS_FAILED'), 'archive_search': {'status': 'TIMEOUT', 'search_executed': False}}
+    monkeypatch.setattr(juris_164, 'search_scj_candidates', AsyncMock(return_value=scj))
+    result = asyncio.run(search_external_jurisprudence('acción pauliana'))
+    assert result['searches'][1]['archive_search']['status'] == 'TIMEOUT'

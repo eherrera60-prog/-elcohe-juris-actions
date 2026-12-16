@@ -28,6 +28,10 @@ KNOWN_LAWS = {**GAZETTE_LAWS,
     '20-23': 'https://tse.do/wp-content/uploads/2023/06/Ley-nm.-20-23-Orgnica-del-Rgimen-Electoral.pdf',
     '137-11': 'https://tribunalsitestorage.blob.core.windows.net/media/3561/ley_137-11.pdf'}
 
+ALTERNATE_LAWS = {
+    "39-25": ("https://tse.do/wp-content/uploads/2025/11/Ley-Organica-TSE-NUM-39-25.pdf",),
+}
+
 class Links(HTMLParser):
     def __init__(self):
         super().__init__(); self.href = None; self.label = []; self.links = []
@@ -55,7 +59,7 @@ JCE_REGULATION = 'https://jce.gob.do/DesktopModules/Bring2mind/DMX/Download.aspx
 # processes; durable storage across deployments depends on the hosting volume.
 def _cache_path(url):
     root = os.environ.get('ELCOHE_PUBLIC_PDF_CACHE_DIR')
-    if not root or url not in {*KNOWN_LAWS.values(), JCE_REGULATION} or not allowed_source(url):
+    if not root or url not in {*KNOWN_LAWS.values(), JCE_REGULATION, *(u for urls in ALTERNATE_LAWS.values() for u in urls)} or not allowed_source(url):
         return None
     return Path(root) / (hashlib.sha256(url.encode()).hexdigest() + '.json')
 
@@ -147,6 +151,18 @@ async def discover(base, number):
         return []
 
 
+def _bounded_gazette_pages(pages, start, offset):
+    """Do not attribute a subsequent instrument to the selected law."""
+    scoped = []
+    for i in range(start, len(pages)):
+        text = pages[i]['text'][offset:] if i == start else pages[i]['text']
+        boundary = INSTRUMENT_HEADER.search(text)
+        scoped.append({**pages[i], 'text': text[:boundary.start()] if boundary else text})
+        if boundary:
+            break
+    return scoped
+
+
 def gazette_scope(pages, url, number):
     """Scope a curated gazette to a unique historical law heading, never the whole issue."""
     if url in (KNOWN_LAWS['4-23'], KNOWN_LAWS['39-25']):
@@ -155,10 +171,10 @@ def gazette_scope(pages, url, number):
             # Accept a unique standalone promulgation heading, not a citation.
             pattern = r'(?im)^[ \t]*(?:ley[ \t]+(?:org[aá]nica[ \t]+)?)?(?:n[úu]m(?:ero)?\.?|no\.|n[°º])[ \t]*:?[ \t]*39[ \t]*[-–][ \t]*25[ \t]*[.]?(?:[ \t]*[,.:–—-]?[ \t]*org[aá]nica[ \t]+del[ \t]+tribunal[ \t]+superior[ \t]+electoral)?[ \t]*$'
             starts = [(i,m) for i,p in enumerate(pages) for m in re.finditer(pattern,p['text'])]
-            if not starts: return None
+            if not starts: return []
             if len(starts) != 1: return []
             i,m = starts[0]
-            return [{**pages[i], 'text': pages[i]['text'][m.end():]}, *pages[i+1:]]
+            return _bounded_gazette_pages(pages, i, m.end())
         # The official edition starts with a gazette index. Scope to the
         # actual promulgated law, not the index or its cited instruments.
         starts = [i for i, p in enumerate(pages) if re.search(r'(?im)^[ \t]*(?:ley[ \t]+)?n(?:[úu]m(?:ero)?\.?|o\.)[ \t]*:?[ \t]*4[ \t]*[-–][ \t]*23[ \t]*[.]?[ \t]*$', p['text'])]
@@ -175,18 +191,7 @@ def gazette_scope(pages, url, number):
     if len(matches) != 1:
         return []
     start, heading = matches[0]
-    scoped = []
-    for i in range(start, len(pages)):
-        text = pages[i]['text']
-        if i == start:
-            text = text[heading.end():]
-        boundary = next(iter(INSTRUMENT_HEADER.finditer(text)), None)
-        if boundary:
-            text = text[:boundary.start()]
-        scoped.append({'page': pages[i]['page'], 'text': text})
-        if boundary:
-            break
-    return scoped
+    return _bounded_gazette_pages(pages, start, heading.end())
 
 
 def extract_law(data, url, number, article, *, pages=None):
@@ -281,7 +286,7 @@ async def recover_numbered_law(query, diagnostics=None):
 
 
 async def recover_single_law(query, number, articles, diagnostics):
-    urls = [KNOWN_LAWS[number]] if number in KNOWN_LAWS else []
+    urls = ([KNOWN_LAWS[number]] if number in KNOWN_LAWS else []) + list(ALTERNATE_LAWS.get(number, ()))
     async def discover_urls():
         groups = await asyncio.gather(*(discover(base, number) for base in CATALOGS))
         return list(dict.fromkeys(url for group in groups for url in group))[:2]

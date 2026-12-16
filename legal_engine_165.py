@@ -411,7 +411,7 @@ async def search_external_jurisprudence(query,limit=3):
                     result.get("effective_query",search_query),
                 "original_legal_issue": query,
                 "results": result.get("results",[])[:limit],
-                **({"query_attempts": result["query_attempts"]} if "query_attempts" in result else {})
+                **{key: result[key] for key in ("query_attempts", "search_attempts", "archive_search", "primary_search", "http_status", "error_type") if key in result}
             }
 
         except asyncio.TimeoutError:
@@ -474,6 +474,11 @@ async def search_external_jurisprudence(query,limit=3):
                 )
             except asyncio.TimeoutError:
                 result = {"status": "TIMEOUT", "search_executed": False, "results": []}
+            except HTTPException as exc:
+                if exc.status_code < 500:
+                    raise
+                result = {"status": "ACCESS_FAILED", "http_status": exc.status_code,
+                          "search_executed": False, "results": []}
             attempts.append({"query": term, "status": result.get("status"),
                              "search_executed": result.get("search_executed") is True})
             if first is None:
@@ -626,10 +631,11 @@ def reconcile_public_normative_context(context):
     registry = {key(e) for e in norm.get("items", []) if e.get("text")}
     resolved = [{**r, "public_evidence_id": public[key(r)]["id"]} for r in refs if key(r) in public]
     missing = [r for r in refs if key(r) not in public and key(r) not in registry]
-    status = ("PARTIAL_DOCUMENTARY_RECOVERY" if missing else "DOCUMENTARY_CANDIDATES_RECOVERED") if extracts or registry else "NO_DOCUMENTARY_CANDIDATES"
+    page_count = sum(bool(p.get("text")) for p in norm.get("page_candidates", []))
+    status = ("PARTIAL_DOCUMENTARY_RECOVERY" if missing else "DOCUMENTARY_CANDIDATES_RECOVERED") if extracts or registry else ("DOCUMENTARY_PAGE_CANDIDATES_RECOVERED" if page_count else "NO_DOCUMENTARY_CANDIDATES")
     context["normative_recovery_summary"] = {
         "status": status, "registry_status": norm.get("status"),
-        "public_candidate_count": len(extracts), "public_resolved_references": resolved,
+        "public_candidate_count": len(extracts), "registry_page_candidate_count": page_count, "public_resolved_references": resolved,
         "unresolved_references": missing, "official_source_verified": False,
         "vigency_verified": False, "review_required": True}
 
