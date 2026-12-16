@@ -3366,6 +3366,10 @@ def rank_historical_pages(pages, articles, limit=6):
             numbers = [int(m.group(1)) for m in headings if m.group(1).isdigit()]
             if numbers:
                 distance = min(abs(n - target) for n in numbers)
+                # A badly recognized early heading must not send article 1
+                # to the middle of a historical instrument.
+                if target == 1 and page["page"] > 3:
+                    continue
                 ranked.append((distance, page["page"], page))
         if ranked:
             _, anchor, best = min(ranked, key=lambda x: x[:2])

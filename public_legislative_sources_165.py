@@ -328,6 +328,13 @@ async def recover_single_law(query, number, articles, diagnostics):
             if url in attempted: continue
             attempted.add(url)
             try:
+                from public_normative_archive_165 import read_archive
+                archived = await asyncio.to_thread(read_archive, url, diagnostics)
+                if archived is not None:
+                    items = await asyncio.to_thread(extract_thematic_law, archived, url, number, query, articles)
+                    if items:
+                        diagnostics.append({'law': number, 'status': 'ARCHIVED_ARTICLE_CANDIDATES', 'count': len(items)})
+                        return items
                 cached = await asyncio.to_thread(_read_cached_pdf, url, diagnostics)
                 if cached is not None:
                     items = await asyncio.to_thread(extract_thematic_law, cached, url, number, query, articles)
