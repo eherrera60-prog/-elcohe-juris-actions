@@ -40,3 +40,16 @@ def test_law_cache_reuses_document_without_network(tmp_path, monkeypatch):
 def test_cache_disabled_by_default(monkeypatch):
     monkeypatch.delenv('ELCOHE_PUBLIC_PDF_CACHE_DIR', raising=False)
     assert s._cache_path(s.JCE_REGULATION) is None
+
+
+def test_cache_diagnostics(tmp_path, monkeypatch):
+    monkeypatch.setenv('ELCOHE_PUBLIC_PDF_CACHE_DIR', str(tmp_path))
+    diagnostics = []
+    assert s._read_cached_pdf(s.JCE_REGULATION, diagnostics) is None
+    assert diagnostics == [{'status': 'PUBLIC_CACHE_MISS'}]
+    s._cache_path(s.JCE_REGULATION).write_text('invalid')
+    assert s._read_cached_pdf(s.JCE_REGULATION, diagnostics) is None
+    assert diagnostics[-1]['status'] == 'PUBLIC_CACHE_INVALID'
+    monkeypatch.delenv('ELCOHE_PUBLIC_PDF_CACHE_DIR')
+    assert s._read_cached_pdf(s.JCE_REGULATION, diagnostics) is None
+    assert diagnostics[-1]['status'] == 'PUBLIC_CACHE_DISABLED_OR_INELIGIBLE'

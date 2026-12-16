@@ -60,24 +60,32 @@ def _cache_path(url):
     return Path(root) / (hashlib.sha256(url.encode()).hexdigest() + '.json')
 
 
-def _read_cached_pdf(url):
+def _read_cached_pdf(url, diagnostics=None):
+    def report(status):
+        if diagnostics is not None:
+            diagnostics.append({"status": status})
+        return None
     path = _cache_path(url)
     if path is None:
-        return None
+        return report("PUBLIC_CACHE_DISABLED_OR_INELIGIBLE")
     try:
         # One atomic envelope per curated URL; bounded reads and age.
         with path.open('rb') as stream:
             raw = stream.read(2 * MAX_BYTES + 4096)
         record = json.loads(raw)
         age = time.time() - record['retrieved_at']
-        if record['url'] != url or not 0 <= age <= 7 * 86400:
-            return None
+        if record['url'] != url:
+            return report('PUBLIC_CACHE_INVALID')
+        if not 0 <= age <= 7 * 86400:
+            return report('PUBLIC_CACHE_EXPIRED')
         data = bytes.fromhex(record['pdf'])
         if not data.startswith(b'%PDF-') or len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != record['sha256']:
-            return None
+            return report("PUBLIC_CACHE_INVALID")
         return data
+    except FileNotFoundError:
+        return report("PUBLIC_CACHE_MISS")
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
-        return None
+        return report("PUBLIC_CACHE_INVALID")
 
 
 def _store_cached_pdf(url, data):
@@ -287,7 +295,7 @@ async def recover_single_law(query, number, articles, diagnostics):
             if url in attempted: continue
             attempted.add(url)
             try:
-                cached = await asyncio.to_thread(_read_cached_pdf, url)
+                cached = await asyncio.to_thread(_read_cached_pdf, url, diagnostics)
                 if cached is not None:
                     items = await asyncio.to_thread(extract_thematic_law, cached, url, number, query, articles)
                     if items:
@@ -298,7 +306,7 @@ async def recover_single_law(query, number, articles, diagnostics):
                     items = await asyncio.to_thread(extract_thematic_law, recovered['content'], url, number, query, articles)
                     if items:
                         await asyncio.to_thread(_store_cached_pdf, url, recovered['content'])
-                        diagnostics.append({'law': number, 'status': 'ARTICLE_CANDIDATES', 'count': len(items)})
+                        diagnostics.append({'law': number, 'status': 'ARTICLE_CANDIDATES', 'count': len(items), 'retrieval': 'INSTITUTIONAL_DOWNLOAD'})
                         return items
                     diagnostics.append({'law': number, 'status': 'NO_DELIMITED_ARTICLES'})
                 else:
@@ -335,7 +343,7 @@ async def recover_jce_regulation(query, articles, diagnostics):
                 continue
             items.append({'id': f'PUBLIC-REGULATION-4-23-{article}-{digest[:16]}', 'title': 'Reglamento de aplicación de la Ley 4-23', 'instrument_type': 'reglamento', 'instrument_number': '4-23', 'article': article, 'text': c['text'], 'source_url': JCE_REGULATION, 'start_page': c['start_page'], 'end_page': c['end_page'], 'sha256': digest, 'verified': False, 'reference_kind': 'PUBLIC_DOCUMENT_EXTRACT', 'public_bytes_matched': False, 'vigency_verified': False, 'notice': 'Reglamento candidato; fidelidad, vigencia y aplicabilidad pendientes de cotejo.'})
         return items
-    cached = await asyncio.to_thread(_read_cached_pdf, JCE_REGULATION)
+    cached = await asyncio.to_thread(_read_cached_pdf, JCE_REGULATION, diagnostics)
     if cached is not None:
         items = await asyncio.to_thread(extract, cached)
         if items:
@@ -357,5 +365,5 @@ async def recover_jce_regulation(query, articles, diagnostics):
     items = await asyncio.to_thread(extract, recovered['content'])
     if items:
         await asyncio.to_thread(_store_cached_pdf, JCE_REGULATION, recovered['content'])
-    diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'ARTICLE_CANDIDATES' if items else 'NO_DELIMITED_ARTICLES', 'count': len(items)})
+    diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'ARTICLE_CANDIDATES' if items else 'NO_DELIMITED_ARTICLES', 'count': len(items), 'retrieval': 'INSTITUTIONAL_DOWNLOAD'})
     return items

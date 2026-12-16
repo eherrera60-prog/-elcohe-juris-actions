@@ -108,4 +108,4 @@ def test_recovery_diagnostics_distinguish_failure(monkeypatch):
     monkeypatch.setattr(s, 'discover', discover)
     diagnostics = []
     assert asyncio.run(s.recover_numbered_law('Ley 834-78', diagnostics)) == []
-    assert diagnostics == [{'law': '834-78', 'status': 'SOURCE_ACCESS_FAILED'}]
+    assert diagnostics[-1] == {'law': '834-78', 'status': 'SOURCE_ACCESS_FAILED'}

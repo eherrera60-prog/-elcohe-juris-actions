@@ -32,4 +32,4 @@ def test_regulation_retries_transient_failure(monkeypatch):
     monkeypatch.setattr(s,'recover_document',recover)
     diagnostics=[]
     assert asyncio.run(s.recover_jce_regulation('', ['123'], diagnostics))==[]
-    assert len(calls)==2 and diagnostics[0]['status']=='TRANSIENT_RETRY'
+    assert len(calls)==2 and any(d['status']=='TRANSIENT_RETRY' for d in diagnostics)

@@ -266,6 +266,17 @@ def audit_claims(context,claims,*,catalog=None):
         found = [catalog[r] for r in references if r in catalog]
 
         status = "REVIEW_REQUIRED"
+        # Optional structured identity constrains the cited evidence; never
+        # infer legal identity from an unstructured statement.
+        identity = claim.get("normative_identity")
+        if identity is not None:
+            if (not isinstance(identity, dict) or set(identity) != {"instrument_type", "instrument_number", "article"}
+                    or any(not isinstance(v, str) or not v.strip() for v in identity.values())):
+                raise ValueError("Identidad normativa invalida.")
+            matching = [item for item in found if item["kind"] in {"NORMATIVE", "PUBLIC_NORMATIVE"}
+                        and all(normalize_text(str(item["record"].get(k, ""))) == normalize_text(v) for k, v in identity.items())]
+        else:
+            matching = found
 
         if missing:
             status = "UNKNOWN_EVIDENCE_REFERENCE"
@@ -273,13 +284,16 @@ def audit_claims(context,claims,*,catalog=None):
         elif not found:
             status = "UNSUPPORTED_CLAIM"
 
+        elif identity is not None and not matching:
+            status = "NORMATIVE_IDENTITY_MISMATCH"
+
         elif kind in {
             "TEXTUAL_QUOTATION",
             "NORMATIVE_VALIDITY",
             "JUDICIAL_ATTRIBUTION"
         }:
             status = evaluate_documentary_claim(
-                claim, found
+                claim, matching
             )
 
         elif kind == "RATIO_DECIDENDI":
@@ -450,6 +464,7 @@ def build_audit_report(results):
         "ATTRIBUTION_CONFLICT_CANDIDATE",
         "JUDICIAL_SOURCE_MISSING",
         "NORMATIVE_SOURCE_MISSING",
+        "NORMATIVE_IDENTITY_MISMATCH",
         "NORMATIVE_EVIDENCE_INSUFFICIENT"
     }
 

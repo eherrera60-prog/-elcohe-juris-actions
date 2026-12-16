@@ -521,6 +521,53 @@ async def search_external_jurisprudence(query,limit=3):
     }
 
 
+def prioritize_thematic_normative_context(context):
+    """Keep lexical hits separate from a clearly identified specialist route.
+
+    This is retrieval prioritization, not a finding of legal applicability.
+    Explicit and mixed-instrument queries retain their original evidence.
+    """
+    import re
+    from scj_query_strategy_165 import fold_text, legal_route
+    from public_legislative_sources_165 import civil_registry_remedy
+    norm = context.get("normative_evidence") or {}
+    if norm.get("status") != "THEMATIC_CANDIDATES_RECOVERED":
+        return
+    query = context.get("query", "")
+    folded = fold_text(query)
+    if re.search(r"\b(?:ley|codigo|constitucion|articulos?|comparar|comparacion|historico|historica|vigencia|derogacion)\b|\b(?:19|20)\d{2}\b", folded):
+        return
+    route = legal_route(query)
+    preferred = set()
+    if civil_registry_remedy(query) and not route:
+        if re.search(r"\b(?:casacion|amparo|laboral|penal|inmobiliari\w*|sucesion|indemnizacion)\b", folded):
+            return
+        preferred = {"4-23", "39-25"}
+    elif route:
+        title = fold_text(route["title"])
+        preferred = {title.removeprefix("ley ").replace(" ", "_").upper()}
+    if not preferred:
+        return
+    def matches(item):
+        return str(item.get("instrument_number", "")).upper() in preferred
+    items = norm.get("items", [])
+    public = context.get("public_document_extracts", [])
+    # Never discard the only available documentary material.
+    if not any(matches(i) for i in items + public):
+        return
+    deferred = [i for i in items if not matches(i)]
+    unresolved = norm.get("unresolved_references", [])
+    norm["items"] = [i for i in items if matches(i)]
+    norm["unresolved_references"] = [i for i in unresolved if matches(i)]
+    norm["thematic_prioritization"] = {
+        "preferred_instruments": sorted(preferred),
+        "deferred_candidates": [{k: i.get(k) for k in ("instrument_type", "instrument_number", "article")} for i in deferred],
+        "deferred_unresolved_references": [i for i in unresolved if not matches(i)],
+        "legal_applicability_verified": False,
+        "review_required": True,
+    }
+
+
 def reconcile_public_normative_context(context):
     """Report combined recovery separately from registry and verification status."""
     norm = context.get("normative_evidence") or {}
@@ -810,6 +857,7 @@ async def prepare_context_integrated(
     await attach_public_normative_context(context, query, selected_mode)
 
     if selected_mode != "ADVERSARIAL":
+        prioritize_thematic_normative_context(context)
         reconcile_public_normative_context(context)
 
     from legal_audit_165 import prepare_audit
