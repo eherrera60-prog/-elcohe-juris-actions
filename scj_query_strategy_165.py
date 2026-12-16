@@ -78,16 +78,19 @@ LEGAL_ROUTES = (
 )
 
 
-def legal_route(query):
+def legal_routes(query):
     folded = fold_text(" ".join(query.split()))
     # Do not replace explicit citations, historical questions or comparisons.
     if re.search(r"\b(?:articulos?|arts?\.?|ley|codigo|constitucion|sentencia|comparar|comparacion|historico|historica|anterior|derogado|derogada|vigencia|transitorio|transitoria)\b|\b(?:scj|tc)[/-]", folded) or re.search(r"\b(?:19|20)\d{2}\b", folded):
-        return None
+        return []
     matches = [r for r in LEGAL_ROUTES if any(re.search(r"\b" + re.escape(fold_text(t)) + r"\b", folded) for t in r[0])]
-    if len(matches) != 1:
-        return None
-    _, search, reference, title, article = matches[0]
-    return {"search": search, "reference": reference, "title": title, "article": article}
+    return [{"search": search, "reference": reference, "title": title, "article": article}
+            for _, search, reference, title, article in matches]
+
+
+def legal_route(query):
+    routes = legal_routes(query)
+    return routes[0] if len(routes) == 1 else None
 
 
 

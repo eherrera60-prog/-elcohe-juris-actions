@@ -2639,6 +2639,7 @@ def search_thematic_normative_evidence(
     if type(limit) is not int or not 1 <= limit <= 10:
         raise HTTPException(422, "Límite inválido.")
 
+    from normative_engine_165 import NAMED_INSTRUMENTS
     instrument_only = bool(MULTI_INSTRUMENT_PATTERN.fullmatch(
         normalize_historical_normative_query(query).strip()
     ))
@@ -2679,6 +2680,8 @@ def search_thematic_normative_evidence(
             kind, number, article = key
 
             canonical = (
+                f"Artículo {article} de {NAMED_INSTRUMENTS[number][0]}"
+                if number in NAMED_INSTRUMENTS else
                 f"Artículo {article} de {kind} {number}"
             )
 
@@ -3043,6 +3046,11 @@ def search_normative_articles(query,actor,limit=24):
         for kind,number in parsed["instrument_filters"]
     ]
 
+    from normative_engine_165 import recognize_named_instruments
+    named_filters = ["instrumento:" + item["instrument_identity"]
+                     for item in recognize_named_instruments(query)]
+    filters = list(dict.fromkeys(filters + named_filters))
+
     terms = MULTI_INSTRUMENT_PATTERN.sub(" ",query)
     terms = MULTI_ARTICLE_PATTERN.sub(" ",terms)
 
@@ -3343,9 +3351,22 @@ def normative_modification_links(number, article):
 
 
 def retrieve_normative_context(query, actor):
-    from scj_query_strategy_165 import legal_route
-    route = legal_route(query)
-    if route:
+    from scj_query_strategy_165 import legal_routes
+    routes = legal_routes(query)
+    route = routes[0] if len(routes) == 1 else None
+    if len(routes) > 1 and all(r["article"] for r in routes):
+        parts = [_retrieve_normative_context_base(r["reference"], actor) for r in routes]
+        response = {"status": "NAMED_REFERENCES_RECOVERED", "items": [],
+                    "references": [], "unresolved_references": [],
+                    "original_query": query, "review_required": True,
+                    "official_source_verified": False, "vigency_verified": False,
+                    "legal_applicability_verified": False}
+        for part in parts:
+            for field in ("items", "references", "unresolved_references"):
+                response[field].extend(part.get(field, []))
+        if not response["items"]:
+            response["status"] = "NO_REFERENCES_RECOVERED"
+    elif route:
         # Instrument-only routes keep the issue in the search for relevance.
         target = route["reference"] if route["article"] else route["reference"] + " " + query
         response = _retrieve_normative_context_base(target, actor)

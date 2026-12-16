@@ -153,7 +153,7 @@ def gazette_scope(pages, url, number):
         if KNOWN_LAWS.get(number) != url: return []
         if number == '39-25':
             # Accept a unique standalone promulgation heading, not a citation.
-            pattern = r'(?im)^[ \t]*(?:ley[ \t]+)?(?:n[úu]m(?:ero)?\.?|no\.)[ \t]*:?[ \t]*39[ \t]*[-–][ \t]*25[ \t]*[.]?[ \t]*$'
+            pattern = r'(?im)^[ \t]*(?:ley[ \t]+(?:org[aá]nica[ \t]+)?)?(?:n[úu]m(?:ero)?\.?|no\.|n[°º])[ \t]*:?[ \t]*39[ \t]*[-–][ \t]*25[ \t]*[.]?(?:[ \t]*[,.:–—-]?[ \t]*org[aá]nica[ \t]+del[ \t]+tribunal[ \t]+superior[ \t]+electoral)?[ \t]*$'
             starts = [(i,m) for i,p in enumerate(pages) for m in re.finditer(pattern,p['text'])]
             if not starts: return None
             if len(starts) != 1: return []
@@ -171,7 +171,7 @@ def gazette_scope(pages, url, number):
     bare = number.split('-')[0]
     matches = [(i, m) for i, p in enumerate(pages)
                for m in INSTRUMENT_HEADER.finditer(p['text'])
-               if fold_text(m.group(1)) == 'ley' and m.group(2) == bare]
+               if fold_text(m.group(1)) == 'ley' and re.sub(r'\s+', '', m.group(2)).replace('–', '-') in {bare, number, bare + '-19' + number.split('-')[1]}]
     if len(matches) != 1:
         return []
     start, heading = matches[0]

@@ -4,7 +4,7 @@ import hashlib
 import logging
 from normative_engine_165 import (allowed_source, recover_document, extract_pages,
     named_normative_reference, identify_named_document, locate_named_document_article)
-from scj_query_strategy_165 import legal_route
+from scj_query_strategy_165 import legal_route, legal_routes
 
 # Curated institutional URLs. Pinned editions reject changed bytes.
 PUBLIC_EDITIONS = {
@@ -38,6 +38,7 @@ def extract_public_articles(data, identity, articles):
         if c.get('truncated') or not c.get('following_article_detected') or not 1 <= len(c['text']) <= 4000:
             continue
         items.append({'id': f'PUBLIC-PDF-{identity}-{article}', 'title': title,
+            'instrument_type': 'instrumento', 'instrument_number': identity,
             'article': article, 'text': c['text'], 'source_url': url,
             'start_page': c['start_page'], 'end_page': c['end_page'],
             'sha256': observed, 'verified': False,
@@ -50,12 +51,16 @@ def extract_public_articles(data, identity, articles):
 async def recover_public_articles(query, diagnostics=None):
     diagnostics = diagnostics if diagnostics is not None else []
     route = legal_route(query)
+    routes = legal_routes(query)
+    if len(routes) > 1 and all(r['article'] for r in routes):
+        groups = await asyncio.gather(*(recover_public_articles(r['reference'], diagnostics) for r in routes))
+        return [item for group in groups for item in group][:8]
     reference = named_normative_reference(route['reference'] if route else query) or {}
     refs = reference.get('references', [])
     if reference.get('association_review_required') or not refs:
         from public_legislative_sources_165 import recover_numbered_law
         try:
-            return await asyncio.wait_for(recover_numbered_law(query, diagnostics), 25)
+            return await asyncio.wait_for(recover_numbered_law((route["reference"] + " " + query) if route and not route["article"] else query, diagnostics), 25)
         except asyncio.TimeoutError:
             diagnostics.append({"status": "PUBLIC_RECOVERY_TIMEOUT"})
             return []

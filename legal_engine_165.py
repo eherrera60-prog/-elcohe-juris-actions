@@ -410,7 +410,8 @@ async def search_external_jurisprudence(query,limit=3):
                 "effective_query":
                     result.get("effective_query",search_query),
                 "original_legal_issue": query,
-                "results": result.get("results",[])[:limit]
+                "results": result.get("results",[])[:limit],
+                **({"query_attempts": result["query_attempts"]} if "query_attempts" in result else {})
             }
 
         except asyncio.TimeoutError:
@@ -455,11 +456,41 @@ async def search_external_jurisprudence(query,limit=3):
     )
     operations = []
 
+    async def search_tc_with_fallback():
+        # Share the existing outer deadline; never broaden exact identifiers.
+        from scj_query_strategy_165 import legal_routes
+        terms = [search_query]
+        if identity is None:
+            terms.extend(r["search"] for r in legal_routes(query))
+            terms.append(bounded_jurisprudence_query(query))
+        terms = list(dict.fromkeys(terms))[:3]
+        attempts = []
+        first = None
+        for term in terms:
+            try:
+                result = await asyncio.wait_for(
+                    _search_tc_candidates(term, None, limit),
+                    timeout=5 if len(terms) > 1 else 17
+                )
+            except asyncio.TimeoutError:
+                result = {"status": "TIMEOUT", "search_executed": False, "results": []}
+            attempts.append({"query": term, "status": result.get("status"),
+                             "search_executed": result.get("search_executed") is True})
+            if first is None:
+                first = result
+            if result.get("results"):
+                return {**result, "effective_query": term, "query_attempts": attempts}
+        # A failed alternative cannot establish absence of jurisprudence.
+        failure = next((a for a in attempts if a["status"] != "NO_RESULTS_CONFIRMED"), None)
+        return {**first, "status": failure["status"] if failure else first.get("status"),
+                "query_attempts": attempts, "effective_query": search_query,
+                "search_executed": any(a["search_executed"] for a in attempts)}
+
     if identity is None or identity[0] == "TC":
         operations.append(
             bounded(
                 "TC",
-                _search_tc_candidates(search_query,None,limit)
+                search_tc_with_fallback()
             )
         )
 
@@ -528,7 +559,7 @@ def prioritize_thematic_normative_context(context):
     Explicit and mixed-instrument queries retain their original evidence.
     """
     import re
-    from scj_query_strategy_165 import fold_text, legal_route
+    from scj_query_strategy_165 import fold_text, legal_route, legal_routes
     from public_legislative_sources_165 import civil_registry_remedy
     norm = context.get("normative_evidence") or {}
     if norm.get("status") != "THEMATIC_CANDIDATES_RECOVERED":
@@ -543,9 +574,13 @@ def prioritize_thematic_normative_context(context):
         if re.search(r"\b(?:casacion|amparo|laboral|penal|inmobiliari\w*|sucesion|indemnizacion)\b", folded):
             return
         preferred = {"4-23", "39-25"}
-    elif route:
-        title = fold_text(route["title"])
-        preferred = {title.removeprefix("ley ").replace(" ", "_").upper()}
+    elif legal_routes(query):
+        from normative_engine_165 import recognize_named_instruments
+        for candidate in legal_routes(query):
+            named = recognize_named_instruments(candidate["title"])
+            preferred.update(i["instrument_identity"] for i in named)
+            if not named:
+                preferred.add(fold_text(candidate["title"]).removeprefix("ley ").replace(" ", "_").upper())
     if not preferred:
         return
     def matches(item):
@@ -573,8 +608,10 @@ def reconcile_public_normative_context(context):
     norm = context.get("normative_evidence") or {}
     extracts = context.get("public_document_extracts", [])
     def key(item):
-        return (str(item.get("instrument_type", "")).lower(),
-                str(item.get("instrument_number", "")), str(item.get("article", "")).upper())
+        from normative_engine_165 import NAMED_INSTRUMENTS
+        number = str(item.get("instrument_number") or item.get("instrument_identity") or "").upper()
+        kind = "instrumento" if number in NAMED_INSTRUMENTS else str(item.get("instrument_type", "")).lower()
+        return (kind, number, str(item.get("article", "")).upper())
     refs = norm.get("references") or norm.get("unresolved_references") or ([norm["reference"]] if norm.get("reference") else [])
     # A regulation explicitly recovered by the dedicated route is not the law.
     from public_legislative_sources_165 import law_numbers
