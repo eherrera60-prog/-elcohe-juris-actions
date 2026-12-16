@@ -17,5 +17,6 @@ ENV PORT=8000
 COPY public_normative_bridge_165.py /app/public_normative_bridge_165.py
 COPY public_juris_bridge_165.py /app/public_juris_bridge_165.py
 COPY public_legislative_sources_165.py /app/public_legislative_sources_165.py
+COPY public_normative_archive_165.py /app/public_normative_archive_165.py
 
 CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]
