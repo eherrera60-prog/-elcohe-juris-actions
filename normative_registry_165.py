@@ -3377,6 +3377,25 @@ def retrieve_normative_context(query, actor):
     else:
         response = _retrieve_normative_context_base(query, actor)
 
+    # Preserve authorized historical pages even when exact OCR headings fail.
+    # These are instrument-level candidates, never resolved article references.
+    pages = response.setdefault("page_candidates", [])
+    seen_pages = {(p.get("version_id"), p.get("page")) for p in pages}
+    historical_numbers = {r.get("instrument_number") for r in response.get("unresolved_references", [])
+                          if r.get("instrument_type") == "ley" and r.get("instrument_number") in {"834", "845"}}
+    for number in sorted(historical_numbers):
+        for page in recover_normative_page_candidates(f"Ley {number}", actor, 6):
+            key = (page.get("version_id"), page.get("page"))
+            if (page.get("instrument_type") == "ley" and page.get("instrument_number") == number
+                    and key not in seen_pages and len(pages) < 12):
+                pages.append({**page, "retrieval_basis": "INSTRUMENT_LOOKUP_NOT_ARTICLE_MATCH"})
+                seen_pages.add(key)
+    if pages and not response.get("items"):
+        # Preserve the explicit boundary failure even when pages are available.
+        if response.get("status") != "INSTRUMENT_BOUNDARY_UNDETERMINED":
+            response["status"] = "DOCUMENTARY_PAGE_CANDIDATES_RECOVERED"
+        response["article_recovery_complete"] = False
+
     related = []
     seen = set()
 

@@ -171,7 +171,10 @@ def gazette_scope(pages, url, number):
             # Accept a unique standalone promulgation heading, not a citation.
             pattern = r'(?im)^[ \t]*(?:ley[ \t]+(?:org[aá]nica[ \t]+)?)?(?:n[úu]m(?:ero)?\.?|no\.|n[°º])[ \t]*:?[ \t]*39[ \t]*[-–][ \t]*25[ \t]*[.]?(?:[ \t]*[,.:–—-]?[ \t]*org[aá]nica[ \t]+del[ \t]+tribunal[ \t]+superior[ \t]+electoral)?[ \t]*$'
             starts = [(i,m) for i,p in enumerate(pages) for m in re.finditer(pattern,p['text'])]
-            if not starts: return []
+            if not starts:
+                # Institutional editions may wrap the full title across lines.
+                title = r'(?im)^[ \t]*ley[ \t]+org[aá]nica[ \t]+del[ \t]+tribunal[ \t]+superior[ \t]+electoral[ \t]*[,.:–—-]?[ \t]*(?:\n[ \t]*)?(?:n[úu]m(?:ero)?\.?|no\.|n[°º])[ \t]*39[ \t]*[-–][ \t]*25[ \t]*[.]?[ \t]*$'
+                starts = [(i,m) for i,p in enumerate(pages) for m in re.finditer(title,p['text'])]
             if len(starts) != 1: return []
             i,m = starts[0]
             return _bounded_gazette_pages(pages, i, m.end())
@@ -278,7 +281,24 @@ async def recover_numbered_law(query, diagnostics=None):
             return await recover_jce_regulation(query, articles, diagnostics)
         diagnostics.append({'status': 'REGULATION_REVIEW_REQUIRED', 'source_url': JCE_REGULATION})
         return []
-    if articles and (len(laws) != 1 or re.search(r'\b(decreto|resolucion|codigo|constitucion)\b', folded)): return []
+    if articles and len(laws) > 1:
+        from normative_registry_165 import parse_multiple_normative_references
+        parsed = parse_multiple_normative_references(query)
+        groups = {}
+        for ref in parsed['references']:
+            number = ref['instrument_number']
+            matches = [n for n in laws if n == number or n.split('-')[0] == number]
+            if ref['instrument_type'] != 'ley' or len(matches) != 1:
+                groups = {}; break
+            groups.setdefault(matches[0], []).append(ref['article'])
+        if parsed['status'] != 'EXPLICIT_REFERENCES_PARSED' or set(groups) != laws or len(parsed['references']) > 8:
+            diagnostics.append({'status': 'AMBIGUOUS_OR_UNSUPPORTED_ARTICLE_ASSOCIATION'})
+            return []
+        results = await asyncio.gather(*(recover_single_law(query, n, a, diagnostics) for n, a in groups.items()))
+        return [item for group in results for item in group][:8]
+    if articles and re.search(r'\b(decreto|resolucion|codigo|constitucion)\b', folded):
+        diagnostics.append({'status': 'AMBIGUOUS_OR_UNSUPPORTED_ARTICLE_ASSOCIATION'})
+        return []
     if len(laws) > 1:
         groups = await asyncio.gather(*(recover_single_law(query, n, [], diagnostics) for n in sorted(laws)))
         return [item for row in zip(*[g + [None]*(8-len(g)) for g in groups]) for item in row if item is not None][:8]
