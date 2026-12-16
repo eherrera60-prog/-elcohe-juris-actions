@@ -31,7 +31,7 @@ def test_alternate_institutional_edition_is_attempted(monkeypatch):
     calls = []
     async def recover(url, **kwargs):
         calls.append(url)
-        return {'status': 'DOCUMENT_RECOVERED', 'content': b'%PDF-test'} if url in m.ALTERNATE_LAWS['39-25'] else {'status': 'SOURCE_ACCESS_FAILED'}
+        return {'status': 'DOCUMENT_RECOVERED', 'content': b'%PDF-test'} if url == m.ALTERNATE_LAWS['39-25'][-1] else {'status': 'SOURCE_ACCESS_FAILED'}
     monkeypatch.setattr(m, 'recover_document', recover)
     monkeypatch.setattr(m, '_read_cached_pdf', lambda *a: None)
     monkeypatch.setattr(m, '_store_cached_pdf', lambda *a: None)

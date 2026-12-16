@@ -3360,8 +3360,10 @@ def rank_historical_pages(pages, articles, limit=6):
     for target in targets:
         ranked = []
         for page in pages:
-            numbers = [int(m.group(1)) for m in ARTICLE_HEADER.finditer(page.get("text", ""))
-                       if m.group(1).isdigit()]
+            text = page.get("text", "")
+            headings = list(ARTICLE_HEADER.finditer(text))
+            headings += list(re.finditer(r"(?im)^[ \t]*[¿¡|.:;,]?[ \t]*art[.,][ \t]+(\d+)(?=[ \t]*[.,:–—-])", text))
+            numbers = [int(m.group(1)) for m in headings if m.group(1).isdigit()]
             if numbers:
                 distance = min(abs(n - target) for n in numbers)
                 ranked.append((distance, page["page"], page))
@@ -3405,10 +3407,16 @@ def retrieve_normative_context(query, actor):
     # These are instrument-level candidates, never resolved article references.
     pages = response.setdefault("page_candidates", [])
     seen_pages = {(p.get("version_id"), p.get("page")) for p in pages}
-    historical_numbers = {r.get("instrument_number") for r in response.get("unresolved_references", [])
+    unresolved = list(response.get("unresolved_references", []))
+    # Single-reference retrieval uses a singular reference, unlike multi-law retrieval.
+    if response.get("status") == "ARTICLE_NOT_LOCATED" and not response.get("items"):
+        reference = response.get("reference") or parse_normative_reference(query)
+        if isinstance(reference, dict):
+            unresolved.append(reference)
+    historical_numbers = {r.get("instrument_number") for r in unresolved
                           if r.get("instrument_type") == "ley" and r.get("instrument_number") in {"834", "845"}}
     for number in sorted(historical_numbers):
-        articles = [r.get("article") for r in response.get("unresolved_references", [])
+        articles = [r.get("article") for r in unresolved
                     if r.get("instrument_number") == number]
         candidates = recover_normative_page_candidates(f"Ley {number}", actor, 50)
         candidates = [p for p in candidates if p.get("instrument_type") == "ley"

@@ -21,7 +21,8 @@ CATALOGS = (
     'https://tse.do/transparencia/base-legal-de-la-institucion/leyes-de-la-institucion/',
 )
 # Institutional gazette endpoint identified independently; runtime still checks PDF and boundaries.
-GAZETTE_LAWS = {'834-78': 'https://www.consultoria.gov.do/api/document/3313564'}
+GAZETTE_LAWS = {'834-78': 'https://www.consultoria.gov.do/api/document/3313564',
+                '39-25': 'https://www.consultoria.gov.do/api/document/3403502'}
 KNOWN_LAWS = {**GAZETTE_LAWS,
     '4-23': 'https://tse.do/wp-content/uploads/2023/06/Ley-No.-4-23-Orgnica-de-los-Actos-del-Estado-Civil-G.O.-1-64.pdf',
     '39-25': 'https://tse.do/wp-content/uploads/2023/06/Ley-num.-39-25-Organica-del-Tribunal-Superior-Electoral.pdf',
@@ -29,7 +30,7 @@ KNOWN_LAWS = {**GAZETTE_LAWS,
     '137-11': 'https://tribunalsitestorage.blob.core.windows.net/media/3561/ley_137-11.pdf'}
 
 ALTERNATE_LAWS = {
-    "39-25": ("https://tse.do/wp-content/uploads/2025/11/Ley-Organica-TSE-NUM-39-25.pdf",),
+    "39-25": ("https://tse.do/wp-content/uploads/2025/11/Ley-Organica-TSE-NUM-39-25.pdf", GAZETTE_LAWS["39-25"]),
 }
 
 class Links(HTMLParser):
@@ -59,7 +60,7 @@ JCE_REGULATION = 'https://jce.gob.do/DesktopModules/Bring2mind/DMX/Download.aspx
 # processes; durable storage across deployments depends on the hosting volume.
 def _cache_path(url):
     root = os.environ.get('ELCOHE_PUBLIC_PDF_CACHE_DIR')
-    if not root or url not in {*KNOWN_LAWS.values(), JCE_REGULATION, *(u for urls in ALTERNATE_LAWS.values() for u in urls)} or not allowed_source(url):
+    if not root or url not in {*KNOWN_LAWS.values(), *GAZETTE_LAWS.values(), JCE_REGULATION, *(u for urls in ALTERNATE_LAWS.values() for u in urls)} or not allowed_source(url):
         return None
     return Path(root) / (hashlib.sha256(url.encode()).hexdigest() + '.json')
 
@@ -165,6 +166,13 @@ def _bounded_gazette_pages(pages, start, offset):
 
 def gazette_scope(pages, url, number):
     """Scope a curated gazette to a unique historical law heading, never the whole issue."""
+    if url == GAZETTE_LAWS['39-25']:
+        if number != '39-25': return []
+        pattern = r'(?im)^[ \t]*ley[ \t]+n[úu]m\.?[ \t]*39[ \t]*[-–][ \t]*25[ \t]*$'
+        starts = [(i, m) for i, p in enumerate(pages) for m in re.finditer(pattern, p['text'])]
+        if len(starts) != 1: return []
+        i, m = starts[0]
+        return _bounded_gazette_pages(pages, i, m.end())
     if url in (KNOWN_LAWS['4-23'], KNOWN_LAWS['39-25'], *ALTERNATE_LAWS['39-25']):
         if url not in (KNOWN_LAWS.get(number), *ALTERNATE_LAWS.get(number, ())): return []
         if number == '39-25':
