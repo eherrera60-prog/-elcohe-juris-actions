@@ -1094,6 +1094,40 @@ def locate_article(pages, article, instrument_number=None, *, historical=False):
                 candidate["text"]
             )
 
+
+    if (
+        historical
+        and str(instrument_number) == "845"
+        and str(article).strip() == "1"
+        and evidence.get("status") == "ARTICLE_AMBIGUOUS"
+    ):
+        candidates = evidence.get("candidates", [])
+        introductions = [
+            c for c in candidates
+            if re.match(
+                '(?i)^[| ]*art[.,]\\s*1\\s*[.:\\s–—-]*se\\s+modifican\\s+los\\s+art[ií]culos\\s+del\\s+c[oó]digo\\b',
+                re.sub(r"\s+", " ", c.get("text", "")).strip()
+            )
+        ]
+
+        if len(introductions) == 1:
+            primary = introductions[0]
+
+            for candidate in candidates:
+                candidate["boundary_role"] = (
+                    "AMENDING_INTRODUCTION_CANDIDATE"
+                    if candidate is primary
+                    else "ALTERNATIVE_BOUNDARY_CANDIDATE"
+                )
+                candidate["article_verified"] = False
+                candidate["review_required"] = True
+
+            evidence["preferred_candidate"] = dict(primary)
+            evidence["boundary_review_required"] = True
+            evidence["article_recovery_complete"] = False
+            evidence["article_verified"] = False
+            evidence["review_required"] = True
+
     return evidence
 
 
