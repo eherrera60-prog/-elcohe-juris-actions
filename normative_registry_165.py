@@ -449,6 +449,11 @@ def parse_normative_reference(query):
     import unicodedata
     from normative_engine_165 import named_normative_reference
 
+    if re.search(r'\breglamento\b', query, re.I):
+        parsed = parse_multiple_normative_references(query)
+        references = parsed["references"]
+        return references[0] if len(references) == 1 else None
+
     named = named_normative_reference(query)
 
     if named is not None:
@@ -2345,6 +2350,37 @@ def parse_multiple_normative_references(query):
 
     if not groups:
         return response("NO_EXPLICIT_ARTICLES")
+
+    if re.search(r'\breglamento\b', query, re.I):
+        from public_legislative_sources_165 import is_jce_regulation_reference
+
+        if not is_jce_regulation_reference(query):
+            return response("AMBIGUOUS_INSTRUMENT_ASSOCIATION")
+
+        articles = list(dict.fromkeys(
+            article
+            for group in groups
+            for article in group["articles"]
+        ))
+
+        if len(articles) > 20:
+            raise HTTPException(
+                422, "Máximo de veinte referencias por consulta."
+            )
+
+        filters = [("reglamento", "4-23")]
+
+        return response(
+            "EXPLICIT_REFERENCES_PARSED",
+            [
+                {
+                    "instrument_type": "reglamento",
+                    "instrument_number": "4-23",
+                    "article": article
+                }
+                for article in articles
+            ]
+        )
 
     if not instruments:
         return response("INSTRUMENT_UNSPECIFIED")

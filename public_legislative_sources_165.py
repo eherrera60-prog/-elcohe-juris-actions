@@ -275,6 +275,36 @@ def civil_registry_remedy(query):
     return bool(re.search(r'\b(?:act[ao]s? (?:de nacimiento|del estado civil)|registro (?:del estado civil|civil|de nacimiento)|partidas? de nacimiento)\b', folded) and re.search(r'\b(?:restablec\w*|habilit\w*|anul\w*|rectific\w*|cancel\w*|correcci\w*)\b', folded))
 
 
+def is_jce_regulation_reference(query):
+    folded = fold_text(query)
+
+    if re.search(r'\b(?:proyecto|anteproyecto|codigo|constitucion|decreto|resolucion)\b', folded):
+        return False
+
+    pattern = (
+        r'\breglamento\s+(?:de\s+aplicacion\s+)?'
+        r'(?:de\s+la\s+)?ley\s+'
+        r'(?:organica\s+de\s+los\s+actos\s+del\s+estado\s+civil\b'
+        r'|(?:num(?:ero)?\.?\s*|no\.?\s*)?4-23\b)'
+    )
+
+    if len(list(re.finditer(pattern, folded))) != 1:
+        return False
+
+    numbers = law_numbers(folded)
+
+    if numbers and numbers != {'4-23'}:
+        return False
+
+    if len(list(LAW_REFERENCE.finditer(folded))) > 1:
+        return False
+
+    if len(re.findall(r'\breglamento\b', folded)) != 1:
+        return False
+
+    return True
+
+
 async def recover_numbered_law(query, diagnostics=None):
     diagnostics = diagnostics if diagnostics is not None else []
     folded = fold_text(query)
@@ -282,13 +312,15 @@ async def recover_numbered_law(query, diagnostics=None):
     from normative_registry_165 import MULTI_ARTICLE_PATTERN
     articles = list(dict.fromkeys(a.upper() for m in MULTI_ARTICLE_PATTERN.finditer(folded)
                                   for a in re.findall(r'\d+(?:-[a-z0-9]+)?', m.group(1))))
+    if is_jce_regulation_reference(query):
+        return await recover_jce_regulation(
+            query, articles, diagnostics
+        )
     if not laws and re.search(r'\b(?:act[ao]s? (?:de nacimiento|del estado civil)|registro (?:del estado civil|civil|de nacimiento)|partidas? de nacimiento)\b', folded):
         laws = {'4-23', '39-25'}
     if not laws or len(laws) > 3 or re.search(r'\b(proyecto|anteproyecto)\b', folded): return []
     # Explicit article associations across instruments are ambiguous: fail closed.
     if re.search(r'\breglamento\b', folded):
-        if laws == {'4-23'} and len(list(LAW_REFERENCE.finditer(folded))) == 1 and not re.search(r'\b(?:codigo|constitucion|decreto|resolucion)\b', folded) and re.search(r'\breglamento\s+(?:de\s+aplicacion\s+)?(?:de\s+la\s+)?ley\b', folded):
-            return await recover_jce_regulation(query, articles, diagnostics)
         diagnostics.append({'status': 'REGULATION_REVIEW_REQUIRED', 'source_url': JCE_REGULATION})
         return []
     if articles and len(laws) > 1:
@@ -369,12 +401,46 @@ async def recover_single_law(query, number, articles, diagnostics):
     return items
 
 
-def extract_regulation_articles(data, articles, *, pages=None):
+def extract_regulation_articles(data, articles, *, pages=None, query=''):
     pages = extract_pages(data) if pages is None else pages
     preamble = fold_text(' '.join(p['text'] for p in pages[:4]))
     if not re.search(r'reglamento\s+de\s+aplicacion', preamble) or '4-23' not in law_numbers(preamble) or re.search(r'\b(?:anteproyecto|proyecto)\b', preamble):
         return []
-    targets = articles
+    targets = list(articles)
+
+    if not targets and query:
+        terms = set(re.findall(
+            r'[a-z]{4,}', fold_text(query)
+        )) - STOP_WORDS - {
+            'reglamento', 'aplicacion', 'organica',
+            'actos', 'estado', 'civil'
+        }
+
+        ranked = []
+
+        for page in pages:
+            text = page['text']
+            headings = list(ARTICLE_HEADER.finditer(text))
+
+            for i, heading in enumerate(headings):
+                end = (
+                    headings[i+1].start()
+                    if i+1 < len(headings)
+                    else len(text)
+                )
+
+                body = fold_text(text[heading.end():end])
+                words = set(re.findall(r'[a-z]{4,}', body))
+                score = len(terms & words)
+
+                if score:
+                    ranked.append((
+                        -score, page['page'], heading.group(1)
+                    ))
+
+        targets = list(dict.fromkeys(
+            article for _, _, article in sorted(ranked)
+        ))[:8]
     digest = hashlib.sha256(data).hexdigest()
     items = []
     for article in targets[:8]:
@@ -392,10 +458,20 @@ def extract_regulation_articles(data, articles, *, pages=None):
 async def recover_jce_regulation(query, articles, diagnostics):
     from public_normative_archive_165 import recover_archived_articles
     def extract(data, *, pages=None):
-        return extract_regulation_articles(data, articles, pages=pages)
+        return extract_regulation_articles(data, articles, pages=pages, query=query)
+    archive_start = len(diagnostics)
     items = await recover_archived_articles(JCE_REGULATION, extract, diagnostics)
     if items:
         return items
+    if any(
+        d.get('status') == 'PUBLIC_ARCHIVE_HIT'
+        for d in diagnostics[archive_start:]
+    ):
+        diagnostics.append({
+            'instrument': 'REGULATION_4-23',
+            'status': 'ARCHIVED_NO_DELIMITED_ARTICLES'
+        })
+        return []
     cached = await asyncio.to_thread(_read_cached_pdf, JCE_REGULATION, diagnostics)
     if cached is not None:
         items = await asyncio.to_thread(extract, cached)

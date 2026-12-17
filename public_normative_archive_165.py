@@ -24,8 +24,8 @@ def read_archive(url, diagnostics):
     if os.getenv('ELCOHE_PUBLIC_NORMATIVE_ARCHIVE') != '1' or not eligible(url):
         return None
     try:
-        with connect_db() as conn, conn.cursor() as cur:
-            cur.execute('SET LOCAL statement_timeout = 3000')
+        with connect_db() as conn, conn.cursor(binary=True) as cur:
+            cur.execute('SET LOCAL statement_timeout = 12000')
             cur.execute('SELECT sha256, pdf FROM elcohe_public_normative_archive WHERE source_url=%s AND octet_length(pdf)<=%s ORDER BY stored_at DESC, sha256 LIMIT 1', (url, MAX_BYTES))
             row = cur.fetchone()
         if row:
