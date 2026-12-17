@@ -357,6 +357,10 @@ async def portal_context(request: Request):
         raise HTTPException(422, "Consulta o modo inválido.")
     actor = await require_active_user(request, token=session["token"])
     from legal_engine_165 import prepare_context_integrated
+    if form.get("generate", ["0"]) not in (
+        ["0"], ["1"], ["2"]
+    ):
+        raise HTTPException(422, "Operación no reconocida.")
     draft = form.get("generate") == ["2"]
     if draft:
         from legal_generation_165 import can_generate_draft, approved_query, PUBLIC_TOPICS
@@ -372,7 +376,7 @@ async def portal_context(request: Request):
         query = canonical
     # For external drafts, retrieve only GENERAL evidence, even for administrators.
     retrieval_actor = {**actor, "role": "user", "knowledge_read_restricted": False} if draft else actor
-    result = await prepare_context_integrated(query, mode, actor, limit=3)
+    result = await prepare_context_integrated(query, mode, actor, limit=6)
     if draft:
         from legal_generation_165 import generate_pilot
         # Preserve authorized local evidence, but build a separate public-only outbound catalog.
@@ -395,8 +399,34 @@ async def portal_context(request: Request):
             if item["id"] in result["generation_pilot"].get("evidence_ids", [])
         ]
     if form.get("generate") == ["1"]:
-        from legal_generation_165 import generate_pilot
-        result["generation_pilot"] = await generate_pilot(result, actor, consent=True)
+        from legal_generation_165 import generate_pilot, approved_query
+        if actor.get("role") == "admin" and approved_query(query, actor) is not None:
+            import asyncio
+            from legal_engine_165 import safe_normative_evidence
+            from legal_audit_165 import prepare_audit
+
+            public_actor = {
+                **actor,
+                "role": "user",
+                "knowledge_read_restricted": False,
+            }
+            public_context = {
+                "query": query,
+                "mode": mode,
+                "normative_evidence": await asyncio.to_thread(
+                    safe_normative_evidence, query, public_actor
+                ),
+            }
+            public_context["legal_audit"] = prepare_audit(public_context)
+            result["generation_pilot"] = await generate_pilot(
+                public_context, actor, consent=True
+            )
+        else:
+            result["generation_pilot"] = {
+                "status": "DISABLED" if actor.get("role") != "admin"
+                          else "PILOT_QUERY_NOT_ALLOWED",
+                "generation_executed": False,
+            }
     return app_page(render_context(result, actor))
 
 
@@ -489,6 +519,32 @@ def render_context(result, actor):
                      "</p><div class='generated'>" + e(answer) + "</div><p>Referencias: " +
                      ("; ".join(refs) or "Sin referencias vinculadas") +
                      "</p>" + ("<p>Cotejo literal de referencias: " + e((pilot.get("documentary_audit") or {}).get("status", "REVIEW_REQUIRED")) + ". No equivale a auditoría semántica.</p>" if generated else "") + local_refs + "<p>No certificada; revisión profesional obligatoria.</p></section>")
+    recovery = result.get("normative_recovery_summary") or {}
+    if recovery:
+        parts.append(
+            "<h3>Resumen de recuperación normativa</h3>"
+            "<p>Estado: " + status(recovery.get("status")) +
+            "</p><p>Candidatos públicos: " +
+            e(recovery.get("public_candidate_count", 0)) +
+            " · Páginas candidatas del registro: " +
+            e(recovery.get("registry_page_candidate_count", 0)) +
+            "</p>"
+        )
+        for reference in recovery.get("unresolved_references") or []:
+            parts.append(
+                "<p>Referencia no resuelta: " +
+                e(reference.get("instrument_type")) + " " +
+                e(reference.get("instrument_number")) +
+                " · Artículo " + e(reference.get("article")) +
+                ". Requiere cotejo documental.</p>"
+            )
+        parts.append(
+            "<p>Fuente oficial verificada: " +
+            ("Sí" if recovery.get("official_source_verified") is True else "No") +
+            " · Vigencia verificada: " +
+            ("Sí" if recovery.get("vigency_verified") is True else "No") +
+            "</p>"
+        )
     if norm.get("thematic_reference_hint"):
         parts.append("<p>Referencia prioritaria para cotejo: " + e(norm["thematic_reference_hint"]) + "</p>")
     if "public_document_extracts" in result and result.get("mode") != "ADVERSARIAL":
@@ -500,7 +556,8 @@ def render_context(result, actor):
             parts.append("<p>No se recuperaron artículos públicos delimitados; no implica ausencia de legislación.</p>")
         for item in extracts:
             parts.append("<article><p>" + e(item.get("title")) + " · Artículo candidato " + e(item.get("article")) +
-                         " · Página " + e(item.get("start_page")) + "–" + e(item.get("end_page")) + "</p>" +
+                         " · Página " + e(item.get("start_page")) + "–" + e(item.get("end_page")) +
+                         " · Método: " + e(item.get("extraction_method") or "No especificado") + "</p>" +
                          "<p class='notice'>" + e(item.get("notice") or "Extracción documental; vigencia y fidelidad pendientes.") + "</p>" +
                          "<details><summary>Texto público recuperado</summary><pre>" + e(item.get("text")) +
                          "</pre><p>Fuente: " + e(item.get("source_url")) + "</p></details></article>")
