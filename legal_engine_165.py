@@ -627,6 +627,18 @@ def reconcile_public_normative_context(context):
             re.search(r"\breglamento\s+(?:de\s+aplicacion\s+)?(?:de\s+la\s+)?ley\b", query)
             and len(re.findall(r"\bley\b", query)) == 1):
         refs = [{**r, "instrument_type": "reglamento"} if key(r)[:2] == ("ley", "4-23") else r for r in refs]
+    from public_legislative_sources_165 import is_jce_regulation_reference
+
+    original_query = context.get("query", "")
+
+    if is_jce_regulation_reference(original_query):
+        from normative_registry_165 import parse_multiple_normative_references
+
+        parsed = parse_multiple_normative_references(original_query)
+
+        if parsed.get("references"):
+            refs = parsed["references"]
+
     public = {key(e): e for e in extracts if e.get("instrument_number") and e.get("text")}
     registry = {key(e) for e in norm.get("items", []) if e.get("text")}
     resolved = [{**r, "public_evidence_id": public[key(r)]["id"]} for r in refs if key(r) in public]

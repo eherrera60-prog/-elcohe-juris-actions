@@ -207,6 +207,53 @@ def seed_ocr(url, data, record, *, apply=False):
     return {'status': 'OCR_ALREADY_PRESENT' if apply and existing else 'OCR_STORED' if apply else 'PREVIEW', 'sha256': digest, 'review_required': True, 'official_source_verified': False, 'vigency_verified': False}
 
 
+def decode_persistent_pages(payload, payload_sha):
+    """Validate stored pages without reparsing the original PDF."""
+    import json
+    from normative_engine_165 import MAX_PAGES
+
+    if not isinstance(payload, str):
+        return None
+
+    encoded = payload.encode()
+
+    if len(encoded) > OCR_LIMIT:
+        return None
+
+    if hashlib.sha256(encoded).hexdigest() != payload_sha:
+        return None
+
+    try:
+        pages = json.loads(payload)
+    except (ValueError, TypeError):
+        return None
+
+    if not isinstance(pages, list) or not 1 <= len(pages) <= MAX_PAGES:
+        return None
+
+    for number, page in enumerate(pages, 1):
+        if not isinstance(page, dict):
+            return None
+
+        if set(page) != {"page", "text", "extraction_method"}:
+            return None
+
+        if type(page["page"]) is not int or page["page"] != number:
+            return None
+
+        text = page["text"]
+
+        if not isinstance(text, str) or "\x00" in text or len(text) > 100000:
+            return None
+
+        if page["extraction_method"] not in {
+            "DIRECT_TEXT", "OCR_OPERATOR_SUPPLIED"
+        }:
+            return None
+
+    return pages
+
+
 def read_ocr(url, data, diagnostics):
     import json
     if os.getenv('ELCOHE_PUBLIC_NORMATIVE_ARCHIVE') != '1' or not eligible(url):
@@ -216,10 +263,9 @@ def read_ocr(url, data, diagnostics):
             cur.execute('SET LOCAL statement_timeout = 3000')
             cur.execute('SELECT payload,payload_sha256 FROM elcohe_public_normative_ocr WHERE source_url=%s AND sha256=%s AND octet_length(payload)<=%s', (url,hashlib.sha256(data).hexdigest(),OCR_LIMIT))
             row = cur.fetchone()
-        if row and hashlib.sha256(row[0].encode()).hexdigest() == row[1]:
-            pages = json.loads(row[0])
-            record = {'sha256': hashlib.sha256(data).hexdigest(), 'pages': {str(p['page']): p for p in pages}}
-            if validate_ocr(data, record) == row[0]:
+        if row:
+            pages = decode_persistent_pages(row[0], row[1])
+            if pages is not None:
                 diagnostics.append({'status': 'PUBLIC_ARCHIVE_OCR_HIT'})
                 return pages
         diagnostics.append({'status': 'PUBLIC_ARCHIVE_OCR_MISS_OR_INVALID'})
@@ -234,13 +280,39 @@ async def recover_archived_articles(url, extract, diagnostics):
     data = await asyncio.to_thread(read_archive, url, diagnostics)
     if data is None:
         return []
-    items = await asyncio.to_thread(extract, data)
-    if not items:
-        pages = await asyncio.to_thread(read_ocr, url, data, diagnostics)
-        if pages is not None:
-            items = await asyncio.to_thread(extract, data, pages=pages)
-            for item in items:
-                item['extraction_method'] = 'OCR_OPERATOR_SUPPLIED'
+    pages = await asyncio.to_thread(read_ocr, url, data, diagnostics)
+    if pages is not None:
+        items = await asyncio.to_thread(extract, data, pages=pages)
+
+        # Preserve the historical read_ocr adapter contract.
+        # Actual persisted records require explicit metadata.
+        methods = {
+            p["page"]: p.get("extraction_method", "OCR_OPERATOR_SUPPLIED")
+            for p in pages
+        }
+
+        for item in items:
+            start = item.get("start_page")
+            end = item.get("end_page")
+
+            if type(start) is int and type(end) is int and 1 <= start <= end <= len(pages):
+                observed = {
+                    methods.get(n, "PERSISTENT_PAGES")
+                    for n in range(start, end + 1)
+                }
+
+                if "OCR_OPERATOR_SUPPLIED" in observed:
+                    item["extraction_method"] = "OCR_OPERATOR_SUPPLIED"
+                elif observed == {"DIRECT_TEXT"}:
+                    item["extraction_method"] = "DIRECT_TEXT"
+                else:
+                    item["extraction_method"] = "PERSISTENT_PAGES"
+            else:
+                item["extraction_method"] = "PERSISTENT_PAGES"
+
+        diagnostics.append({"status": "PERSISTENT_PAGES_REUSED"})
+    else:
+        items = await asyncio.to_thread(extract, data)
     for item in items:
         item.update(review_required=True, official_source_verified=False,
                     article_verified=False, public_bytes_matched=False, vigency_verified=False)

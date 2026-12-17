@@ -2870,6 +2870,21 @@ def _retrieve_normative_context_base(query, actor):
 
     parsed = parse_multiple_normative_references(query)
 
+    if parsed["references"] and all(
+        r["instrument_type"] == "reglamento"
+        for r in parsed["references"]
+    ):
+        return {
+            **parsed,
+            "status": "PUBLIC_REGULATION_RECOVERY_REQUIRED",
+            "items": [],
+            "unresolved_references": parsed["references"],
+            "official_source_verified": False,
+            "article_verified": False,
+            "vigency_verified": False,
+            "review_required": True,
+        }
+
     if len(parsed["references"]) == 1:
         reference = parsed["references"][0]
 
