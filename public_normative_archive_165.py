@@ -41,6 +41,65 @@ def read_archive(url, diagnostics):
     return None
 
 
+ARCHIVE_CHUNK_SIZE = 256 * 1024
+
+
+def _insert_archive_chunks(cur, url, digest, data):
+    """Transfer bounded binary blocks in one transaction."""
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("PDF SHA mismatch")
+
+    cur.execute("""
+        CREATE TEMP TABLE elcohe_archive_chunks (
+            seq INTEGER PRIMARY KEY,
+            part BYTEA NOT NULL
+        ) ON COMMIT DROP
+    """)
+
+    with cur.copy(
+        "COPY elcohe_archive_chunks (seq, part) FROM STDIN"
+    ) as copy:
+        for seq, offset in enumerate(
+            range(0, len(data), ARCHIVE_CHUNK_SIZE)
+        ):
+            copy.write_row((
+                seq, data[offset:offset + ARCHIVE_CHUNK_SIZE]
+            ))
+
+    cur.execute("""
+        SELECT count(*), sum(octet_length(part))
+        FROM elcohe_archive_chunks
+    """)
+    count, size = cur.fetchone()
+    expected_count = (
+        len(data) + ARCHIVE_CHUNK_SIZE - 1
+    ) // ARCHIVE_CHUNK_SIZE
+
+    if count != expected_count or size != len(data):
+        raise ValueError("Incomplete archive transfer")
+
+    cur.execute("""
+        INSERT INTO elcohe_public_normative_archive
+            (source_url, sha256, pdf)
+        SELECT %s, %s,
+               string_agg(part, ''::bytea ORDER BY seq)
+        FROM elcohe_archive_chunks
+        ON CONFLICT DO NOTHING
+    """, (url, digest))
+
+    cur.execute("""
+        SELECT octet_length(pdf),
+               encode(sha256(pdf), 'hex')
+        FROM elcohe_public_normative_archive
+        WHERE source_url=%s AND sha256=%s
+    """, (url, digest))
+
+    if cur.fetchone() != (len(data), digest):
+        raise ValueError("Stored PDF integrity mismatch")
+
+    cur.execute("DROP TABLE elcohe_archive_chunks")
+
+
 def seed_archive(url, data, expected_sha, number, article, *, apply=False, preserve_unresolved=False, instrument_type="law"):
     from public_legislative_sources_165 import extract_law, KNOWN_LAWS, GAZETTE_LAWS, ALTERNATE_LAWS
     from public_normative_bridge_165 import PUBLIC_EDITIONS, extract_public_articles
@@ -74,7 +133,7 @@ def seed_archive(url, data, expected_sha, number, article, *, apply=False, prese
         raise ValueError('No delimited article candidate; manual documentary processing required')
     if apply:
         with connect_db() as conn, conn.cursor() as cur:
-            cur.execute('SET LOCAL statement_timeout = 5000')
+            cur.execute('SET LOCAL statement_timeout = 60000')
             cur.execute('SELECT pg_advisory_xact_lock(165834)')
             cur.execute(SCHEMA)
             cur.execute("SELECT 1 FROM elcohe_public_normative_archive WHERE source_url=%s AND sha256=%s", (url, expected_sha))
@@ -83,7 +142,7 @@ def seed_archive(url, data, expected_sha, number, article, *, apply=False, prese
                 cur.execute('SELECT COALESCE(sum(octet_length(pdf)),0) FROM elcohe_public_normative_archive')
                 if cur.fetchone()[0] + len(data) > 100 * 1024 * 1024:
                     raise ValueError('Archive budget exceeded (100 MiB)')
-                cur.execute('INSERT INTO elcohe_public_normative_archive(source_url,sha256,pdf) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING', (url, expected_sha, data))
+                _insert_archive_chunks(cur, url, expected_sha, data)
     return {'status': ('ARCHIVE_ALREADY_PRESENT' if duplicate else 'ARCHIVE_SEEDED') if apply else 'PREVIEW', 'sha256': expected_sha, 'bytes': len(data), 'article_candidates': len(candidates), 'documentary_status': 'ARTICLE_CANDIDATE' if candidates else 'DOCUMENT_PENDING_REVIEW', 'review_required': True, 'official_source_verified': False, 'vigency_verified': False}
 
 
@@ -132,7 +191,7 @@ def seed_ocr(url, data, record, *, apply=False):
         with connect_db() as conn, conn.cursor() as cur:
             cur.execute('SET LOCAL statement_timeout = 5000')
             cur.execute('SELECT pg_advisory_xact_lock(165834)')
-            cur.execute('SELECT 1 FROM elcohe_public_normative_archive WHERE source_url=%s AND sha256=%s AND pdf=%s', (url,digest,data))
+            cur.execute("SELECT 1 FROM elcohe_public_normative_archive WHERE source_url=%s AND sha256=%s AND octet_length(pdf)=%s AND encode(sha256(pdf), 'hex')=%s", (url,digest,len(data),digest))
             if cur.fetchone() is None:
                 raise ValueError('Original PDF must be archived first')
             cur.execute(OCR_SCHEMA)
