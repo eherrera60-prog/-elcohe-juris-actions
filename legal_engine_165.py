@@ -144,6 +144,9 @@ def prepare_context(query, mode, actor, limit=6):
     require_actor(actor)
     selected = normalize_mode(mode)
 
+    from legal_mode_protocols_165 import prepare_mode_protocol
+    mode_protocol = prepare_mode_protocol(selected)
+
     evidence = retrieve_knowledge(
         query, actor, limit
     )
@@ -155,6 +158,7 @@ def prepare_context(query, mode, actor, limit=6):
     return {
         "status": "CONTEXT_PREPARED",
         "mode": selected,
+        "mode_protocol": mode_protocol,
         "purpose": MODES[selected]["purpose"],
         "query": query,
         "common_rules": list(COMMON_RULES) + [

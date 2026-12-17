@@ -430,6 +430,65 @@ async def portal_context(request: Request):
     return app_page(render_context(result, actor))
 
 
+
+
+def render_mode_protocol(result):
+    from html import escape
+    from legal_mode_protocols_165 import prepare_mode_protocol
+
+    protocol = result.get("mode_protocol")
+
+    if not isinstance(protocol, dict):
+        return ""
+
+    mode = protocol.get("mode")
+
+    if mode not in APP_MODES:
+        return ""
+
+    protocol = prepare_mode_protocol(mode)
+
+    def label(value):
+        return escape(value.replace("_", " ").capitalize())
+
+    dimensions = "".join(
+        "<li>" + label(item) + "</li>"
+        for item in protocol["dimensions"]
+    )
+
+    deliverables = "".join(
+        "<li>" + label(item) + "</li>"
+        for item in protocol["deliverables"]
+    )
+
+    extra = ""
+
+    if mode == "DOCENTE":
+        extra = (
+            "<p>Evaluacion predeterminada: 100 puntos. "
+            "Las soluciones se reservan cuando corresponda "
+            "a una actividad evaluativa.</p>"
+        )
+
+    if mode == "ADVERSARIAL":
+        extra = (
+            "<p>Generacion externa bloqueada para este modo.</p>"
+        )
+
+    return (
+        '<section class="card">'
+        "<h2>Protocolo metodologico</h2>"
+        "<p>Modo: " + escape(APP_MODES[mode]) + "</p>"
+        "<details><summary>Dimensiones del analisis</summary>"
+        "<ul>" + dimensions + "</ul></details>"
+        "<details><summary>Productos esperados</summary>"
+        "<ul>" + deliverables + "</ul></details>"
+        + extra +
+        "<p>Protocolo preparado; no implica analisis "
+        "juridico ejecutado ni certificacion automatica.</p>"
+        "</section>"
+    )
+
 def render_context(result, actor):
     """Display evidence without treating candidate OCR as certified law."""
     def e(value):
@@ -615,7 +674,8 @@ def render_context(result, actor):
         parts.append("<details><summary>Información técnica administrativa</summary><pre>" +
                      e(json.dumps(result, ensure_ascii=False, indent=2, default=str)) + "</pre></details>")
     parts.append("</section>")
-    return "".join(parts)
+    rendered_context = ("".join(parts))
+    return render_mode_protocol(result) + rendered_context
 
 
 async def validate_csrf(request: Request, expected: str) -> None:
