@@ -3357,7 +3357,22 @@ def rank_historical_pages(pages, articles, limit=6):
     if not targets:
         return pages[:limit]
     selected = []
+    # Page windows reviewed against the supplied historical derivatives.
+    # Bind to the exact PDF digest; these are NOT article transcriptions.
+    historical_windows = {
+        ('834', '42a0645a23930173efeb2b8a3fac43ca4eb40b4c647df7887eddf6e3218c63af'): {1: (1, 2), 44: (11, 12, 10)},
+        ('845', '9013ae3f0731b2b0416c1357f3772b236ceb0b2a22525c6fda8e5f6d3b1a91e3'): {1: (1, 2), 3: (10, 9, 11)},
+    }
     for target in targets:
+        anchored = []
+        for page in pages:
+            window = historical_windows.get((page.get('instrument_number'), page.get('document_sha256')), {}).get(target, ())
+            if (page.get('historical_provenance_status') == 'STRUCTURALLY_CONSISTENT_PENDING_REVIEW'
+                    and page['page'] in window):
+                anchored.append((window.index(page['page']), page))
+        if anchored:
+            selected.extend(p for _, p in sorted(anchored, key=lambda x: x[0]))
+            continue
         ranked = []
         for page in pages:
             text = page.get("text", "")

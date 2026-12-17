@@ -177,7 +177,7 @@ def gazette_scope(pages, url, number):
         if url not in (KNOWN_LAWS.get(number), *ALTERNATE_LAWS.get(number, ())): return []
         if number == '39-25':
             # Accept a unique standalone promulgation heading, not a citation.
-            pattern = r'(?im)^[ \t]*(?:ley[ \t]+(?:org[aá]nica[ \t]+)?)?(?:n[úu]m(?:ero)?\.?|no\.|n[°º])[ \t]*:?[ \t]*39[ \t]*[-–][ \t]*25[ \t]*[.]?(?:[ \t]*[,.:–—-]?[ \t]*org[aá]nica[ \t]+del[ \t]+tribunal[ \t]+superior[ \t]+electoral)?[ \t]*$'
+            pattern = r'(?im)^[ \t]*(?:ley[ \t]+(?:org[aá]nica[ \t]+)?)?(?:n[úu]m(?:ero)?\.?|no\.|n[°º])[ \t]*:?[ \t]*39[ \t]*[-–][ \t]*25[ \t]*[.]?(?:[ \t]*[,.:–—-]?[ \t]*org[aá]nica[ \t]+del[ \t]+tribunal[ \t]+superior[ \t]+electoral)?(?:[ \t]+EN[ \t]+NOMBRE[ \t]+DE[ \t]+LA[ \t]+REP[ÚU]BLICA)?[ \t]*$'
             starts = [(i,m) for i,p in enumerate(pages) for m in re.finditer(pattern,p['text'])]
             if not starts:
                 # Institutional editions may wrap the full title across lines.
@@ -185,6 +185,8 @@ def gazette_scope(pages, url, number):
                 starts = [(i,m) for i,p in enumerate(pages) for m in re.finditer(title,p['text'])]
             if len(starts) != 1: return []
             i,m = starts[0]
+            if i == 0 and re.search(r"(?i)EN NOMBRE DE LA REP[ÚU]BLICA", m.group()):
+                return None  # standalone congressional edition; use instrument locator
             return _bounded_gazette_pages(pages, i, m.end())
         # The official edition starts with a gazette index. Scope to the
         # actual promulgated law, not the index or its cited instruments.
@@ -233,8 +235,8 @@ def extract_law(data, url, number, article, *, pages=None):
 # Rank complete, scoped article candidates using query terms, not arbitrary page snippets.
 STOP_WORDS = set('ley articulo articulos explica analiza conforme dominicano dominicana derecho proceso cuales sobre entre para como cuando donde sus los las del una uno que por con sin esta este son aplicables criterios jurisprudenciales fuente fuentes oficial oficiales'.split())
 
-def extract_thematic_law(data, url, number, query, articles):
-    pages = extract_pages(data)
+def extract_thematic_law(data, url, number, query, articles, *, pages=None):
+    pages = extract_pages(data) if pages is None else pages
     if articles:
         return [item for article in articles[:8] for item in extract_law(data, url, number, article, pages=pages)]
     scoped = gazette_scope(pages, url, number)
@@ -328,10 +330,14 @@ async def recover_single_law(query, number, articles, diagnostics):
             if url in attempted: continue
             attempted.add(url)
             try:
-                from public_normative_archive_165 import read_archive
+                from public_normative_archive_165 import read_archive, read_ocr
                 archived = await asyncio.to_thread(read_archive, url, diagnostics)
                 if archived is not None:
                     items = await asyncio.to_thread(extract_thematic_law, archived, url, number, query, articles)
+                    if not items:
+                        ocr = await asyncio.to_thread(read_ocr, url, archived, diagnostics)
+                        if ocr is not None:
+                            items = await asyncio.to_thread(extract_archived_ocr_law, archived, url, number, query, articles, ocr)
                     if items:
                         diagnostics.append({'law': number, 'status': 'ARCHIVED_ARTICLE_CANDIDATES', 'count': len(items)})
                         return items
@@ -363,25 +369,32 @@ async def recover_single_law(query, number, articles, diagnostics):
     return items
 
 
+def extract_regulation_articles(data, articles, *, pages=None):
+    pages = extract_pages(data) if pages is None else pages
+    preamble = fold_text(' '.join(p['text'] for p in pages[:4]))
+    if not re.search(r'reglamento\s+de\s+aplicacion', preamble) or '4-23' not in law_numbers(preamble) or re.search(r'\b(?:anteproyecto|proyecto)\b', preamble):
+        return []
+    targets = articles
+    digest = hashlib.sha256(data).hexdigest()
+    items = []
+    for article in targets[:8]:
+        result = locate_article(pages, article)
+        candidates = result.get('candidates', [])
+        if result.get('status') != 'ARTICLE_CANDIDATE' or len(candidates) != 1:
+            continue
+        c = candidates[0]
+        if c.get('truncated') or not c.get('following_article_detected') or not 1 <= len(c['text']) <= 4000:
+            continue
+        items.append({'id': f'PUBLIC-REGULATION-4-23-{article}-{digest[:16]}', 'title': 'Reglamento de aplicación de la Ley 4-23', 'instrument_type': 'reglamento', 'instrument_number': '4-23', 'article': article, 'text': c['text'], 'source_url': JCE_REGULATION, 'start_page': c['start_page'], 'end_page': c['end_page'], 'sha256': digest, 'verified': False, 'reference_kind': 'PUBLIC_DOCUMENT_EXTRACT', 'public_bytes_matched': False, 'vigency_verified': False, 'notice': 'Reglamento candidato; fidelidad, vigencia y aplicabilidad pendientes de cotejo.'})
+    return items
+
+
 async def recover_jce_regulation(query, articles, diagnostics):
-    """Curated regulation, never label its articles as statutory provisions."""
-    def extract(data):
-        pages = extract_pages(data)
-        preamble = fold_text(' '.join(p['text'] for p in pages[:4]))
-        if not re.search(r'reglamento\s+de\s+aplicacion', preamble) or '4-23' not in law_numbers(preamble) or re.search(r'\b(?:anteproyecto|proyecto)\b', preamble):
-            return []
-        targets = articles
-        digest = hashlib.sha256(data).hexdigest()
-        items = []
-        for article in targets[:8]:
-            result = locate_article(pages, article)
-            candidates = result.get('candidates', [])
-            if result.get('status') != 'ARTICLE_CANDIDATE' or len(candidates) != 1:
-                continue
-            c = candidates[0]
-            if c.get('truncated') or not c.get('following_article_detected') or not 1 <= len(c['text']) <= 4000:
-                continue
-            items.append({'id': f'PUBLIC-REGULATION-4-23-{article}-{digest[:16]}', 'title': 'Reglamento de aplicación de la Ley 4-23', 'instrument_type': 'reglamento', 'instrument_number': '4-23', 'article': article, 'text': c['text'], 'source_url': JCE_REGULATION, 'start_page': c['start_page'], 'end_page': c['end_page'], 'sha256': digest, 'verified': False, 'reference_kind': 'PUBLIC_DOCUMENT_EXTRACT', 'public_bytes_matched': False, 'vigency_verified': False, 'notice': 'Reglamento candidato; fidelidad, vigencia y aplicabilidad pendientes de cotejo.'})
+    from public_normative_archive_165 import recover_archived_articles
+    def extract(data, *, pages=None):
+        return extract_regulation_articles(data, articles, pages=pages)
+    items = await recover_archived_articles(JCE_REGULATION, extract, diagnostics)
+    if items:
         return items
     cached = await asyncio.to_thread(_read_cached_pdf, JCE_REGULATION, diagnostics)
     if cached is not None:
@@ -406,4 +419,14 @@ async def recover_jce_regulation(query, articles, diagnostics):
     if items:
         await asyncio.to_thread(_store_cached_pdf, JCE_REGULATION, recovered['content'])
     diagnostics.append({'instrument': 'REGULATION_4-23', 'status': 'ARTICLE_CANDIDATES' if items else 'NO_DELIMITED_ARTICLES', 'count': len(items), 'retrieval': 'INSTITUTIONAL_DOWNLOAD'})
+    return items
+
+
+def extract_archived_ocr_law(data, url, number, query, articles, pages):
+    # Normalize only an OCR heading abbreviation; preserve article body text.
+    normalized = [dict(p, text=re.sub(r'(?im)^([ \t]*ley[ \t]+)n[úu]n\.(?=[ \t]+\d)', r'\g<1>núm.', p['text'])) for p in pages]
+    items = extract_thematic_law(data, url, number, query, articles, pages=normalized)
+    for item in items:
+        item.update(extraction_method='OCR_OPERATOR_SUPPLIED', review_required=True, official_source_verified=False, article_verified=False, public_bytes_matched=False, vigency_verified=False)
+        item['notice'] = 'OCR aportado por operador; PDF asociado a URL candidata, procedencia institucional y fidelidad pendientes de cotejo.'
     return items

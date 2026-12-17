@@ -19,12 +19,12 @@ PUBLIC_EDITIONS = {
 }
 
 
-def extract_public_articles(data, identity, articles):
+def extract_public_articles(data, identity, articles, *, pages=None):
     title, url, expected = PUBLIC_EDITIONS[identity]
     observed = hashlib.sha256(data).hexdigest()
     if not allowed_source(url) or (expected is not None and observed != expected):
         return []
-    pages = extract_pages(data)
+    pages = extract_pages(data) if pages is None else pages
     identified = identify_named_document(pages, identity)
     if len(identified.get('candidates', [])) != 1:
         return []
@@ -68,6 +68,12 @@ async def recover_public_articles(query, diagnostics=None):
     if identity not in PUBLIC_EDITIONS or any(r['instrument_identity'] != identity for r in refs):
         return []
     try:
+        from public_normative_archive_165 import recover_archived_articles
+        def extract(data, *, pages=None):
+            return extract_public_articles(data, identity, [r['article'] for r in refs], pages=pages)
+        items = await recover_archived_articles(PUBLIC_EDITIONS[identity][1], extract, diagnostics)
+        if items:
+            return items
         recovered = await asyncio.wait_for(recover_document(PUBLIC_EDITIONS[identity][1]), 15)
         if recovered.get('status') != 'DOCUMENT_RECOVERED':
             diagnostics.append({'status': recovered.get('status', 'RECOVERY_FAILED')})
