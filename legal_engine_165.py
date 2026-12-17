@@ -651,6 +651,7 @@ def reconcile_public_normative_context(context):
     status = ("PARTIAL_DOCUMENTARY_RECOVERY" if missing else "DOCUMENTARY_CANDIDATES_RECOVERED") if extracts or registry else ("DOCUMENTARY_PAGE_CANDIDATES_RECOVERED" if page_count else "NO_DOCUMENTARY_CANDIDATES")
     context["normative_recovery_summary"] = {
         "status": status, "registry_status": norm.get("status"),
+        "registry_article_candidate_count": len(registry),
         "public_candidate_count": len(extracts), "registry_page_candidate_count": page_count, "public_resolved_references": resolved,
         "unresolved_references": missing, "official_source_verified": False,
         "vigency_verified": False, "review_required": True}

@@ -449,7 +449,31 @@ def render_mode_protocol(result):
     protocol = prepare_mode_protocol(mode)
 
     def label(value):
-        return escape(value.replace("_", " ").capitalize())
+        words = {
+            "analisis": "análisis",
+            "juridico": "jurídico",
+            "juridicos": "jurídicos",
+            "juridica": "jurídica",
+            "juridicas": "jurídicas",
+            "evaluacion": "evaluación",
+            "fundamentacion": "fundamentación",
+            "delimitacion": "delimitación",
+            "busqueda": "búsqueda",
+            "recuperacion": "recuperación",
+            "verificacion": "verificación",
+            "revision": "revisión",
+            "interpretacion": "interpretación",
+            "rubrica": "rúbrica",
+            "instruccion": "instrucción",
+            "correccion": "corrección",
+            "contradiccion": "contradicción",
+            "auditoria": "auditoría",
+            "coherencia": "coherencia"
+        }
+        return escape(" ".join(
+            words.get(word, word)
+            for word in value.lower().split("_")
+        ).capitalize())
 
     dimensions = "".join(
         "<li>" + label(item) + "</li>"
@@ -465,27 +489,27 @@ def render_mode_protocol(result):
 
     if mode == "DOCENTE":
         extra = (
-            "<p>Evaluacion predeterminada: 100 puntos. "
+            "<p>Evaluación predeterminada: 100 puntos. "
             "Las soluciones se reservan cuando corresponda "
             "a una actividad evaluativa.</p>"
         )
 
     if mode == "ADVERSARIAL":
         extra = (
-            "<p>Generacion externa bloqueada para este modo.</p>"
+            "<p>Generación externa bloqueada para este modo.</p>"
         )
 
     return (
         '<section class="card">'
-        "<h2>Protocolo metodologico</h2>"
+        "<h2>Protocolo metodológico</h2>"
         "<p>Modo: " + escape(APP_MODES[mode]) + "</p>"
-        "<details><summary>Dimensiones del analisis</summary>"
+        "<details><summary>Dimensiones del análisis</summary>"
         "<ul>" + dimensions + "</ul></details>"
         "<details><summary>Productos esperados</summary>"
         "<ul>" + deliverables + "</ul></details>"
         + extra +
-        "<p>Protocolo preparado; no implica analisis "
-        "juridico ejecutado ni certificacion automatica.</p>"
+        "<p>Protocolo preparado; no implica análisis "
+        "jurídico ejecutado ni certificación automática.</p>"
         "</section>"
     )
 
@@ -501,7 +525,27 @@ def render_context(result, actor):
                   "NAMED_REFERENCES_RECOVERED": "Referencias documentales recuperadas",
                   "CANDIDATES_FOUND": "Decisiones candidatas localizadas",
                   "TIMEOUT": "Tiempo de espera agotado",
-                  "EXTRACTION_FAILED": "Extracción no completada"}.get(value, value))
+                  "EXTRACTION_FAILED": "Extracción no completada",
+                  "DOCUMENTARY_CANDIDATES_RECOVERED": "Referencias documentales recuperadas",
+                  "DOCUMENTARY_PAGE_CANDIDATES_RECOVERED": "Páginas documentales candidatas recuperadas",
+                  "PARTIAL_DOCUMENTARY_RECOVERY": "Recuperación documental parcial",
+                  "NO_DOCUMENTARY_CANDIDATES": "Sin candidatos documentales recuperados",
+                  "PUBLIC_REGULATION_RECOVERY_REQUIRED": "Recuperación pública del reglamento requerida",
+                  "NORMATIVE_DOCUMENT_NOT_FOUND": "Documento no localizado en el registro interno",
+                  "NO_THEMATIC_CANDIDATES": "Sin candidatos temáticos en el registro",
+                  "PUBLIC_ARCHIVE_MISS": "Documento no disponible en el archivo público interno",
+                  "PUBLIC_ARCHIVE_HIT": "Documento localizado en el archivo público interno",
+                  "PUBLIC_ARCHIVE_OCR_HIT": "Páginas persistentes localizadas",
+                  "PUBLIC_ARCHIVE_OCR_MISS_OR_INVALID": "Páginas persistentes no disponibles o inválidas",
+                  "PERSISTENT_PAGES_REUSED": "Páginas persistentes reutilizadas",
+                  "ARCHIVED_ARTICLE_CANDIDATES": "Artículos candidatos recuperados del archivo",
+                  "ARCHIVED_NO_DELIMITED_ARTICLES": "Sin artículos delimitados en el archivo",
+                  "SOURCE_ACCESS_FAILED": "No fue posible acceder a la fuente pública",
+                  "PUBLIC_RECOVERY_TIMEOUT": "Tiempo de recuperación pública agotado",
+                  "DIRECT_TEXT": "Texto directo del PDF",
+                  "OCR_OPERATOR_SUPPLIED": "OCR aportado por operador",
+                  "PERSISTENT_PAGES": "Páginas persistentes"
+                  }.get(value, value))
 
     def candidate_card(candidate):
         fields = [("Tribunal / sala informada", candidate.get("tribunal") or candidate.get("chamber")),
@@ -513,8 +557,28 @@ def render_context(result, actor):
                   ("Número original informado", candidate.get("reported_decision_number"))]
         number = candidate.get("decision_number") or candidate.get("number")
         out = "<article><p>Decisión candidata: " + e(candidate.get("court")) + " · " + e(number) + "</p>"
+        missing = []
         for label, value in fields:
-            out += "<p>" + label + ": " + e(value or "No informado por la fuente") + "</p>"
+            if value is None or str(value).strip() in {
+                "", "N/D", "No informado por la fuente"
+            }:
+                missing.append(label)
+                continue
+            if label == "Fecha de decisión informada":
+                from datetime import date
+                try:
+                    value = date.fromisoformat(
+                        str(value)[:10]
+                    ).strftime("%d/%m/%Y")
+                except ValueError:
+                    pass
+            out += "<p>" + label + ": " + e(value) + "</p>"
+        if missing:
+            out += (
+                "<details><summary>Datos bibliográficos pendientes</summary>"
+                "<p>No informados por la fuente: "
+                + e("; ".join(missing)) + "</p></details>"
+            )
         for key, label in (("source_url", "Abrir documento localizado"), ("discovery_url", "Abrir página de localización")):
             url = candidate.get(key)
             if isinstance(url, str):
@@ -546,6 +610,7 @@ def render_context(result, actor):
         labels = {"PILOT_GENERATED": "Orientación generada", "PILOT_LIMIT": "Límite diario alcanzado",
                   "PILOT_QUOTA_UNAVAILABLE": "Control de consumo no disponible; no se realizó envío",
                   "PILOT_QUERY_NOT_ALLOWED": "Consulta no habilitada para envío externo",
+                  "ADVERSARIAL_EXTERNAL_GENERATION_BLOCKED": "Generación externa bloqueada en modo Adversarial",
                   "DISABLED": "Generación deshabilitada", "PILOT_FAILED": "No se obtuvo una respuesta válida"}
         catalog = audit.get("evidence_catalog") or {}
         refs = []
@@ -585,6 +650,9 @@ def render_context(result, actor):
             "<p>Estado: " + status(recovery.get("status")) +
             "</p><p>Candidatos públicos: " +
             e(recovery.get("public_candidate_count", 0)) +
+            " · Artículos candidatos del registro: " +
+            e(recovery.get("registry_article_candidate_count",
+                len(norm.get("items") or []))) +
             " · Páginas candidatas del registro: " +
             e(recovery.get("registry_page_candidate_count", 0)) +
             "</p>"
@@ -609,14 +677,30 @@ def render_context(result, actor):
     if "public_document_extracts" in result and result.get("mode") != "ADVERSARIAL":
         extracts = result["public_document_extracts"]
         parts.append("<h3>Recuperación legislativa pública</h3>")
-        for diagnostic in result.get("public_recovery_diagnostics", []):
-            parts.append("<p>Diagnóstico: " + e(diagnostic.get("law", "")) + " · " + e(diagnostic.get("status")) + "</p>")
+        diagnostics = result.get("public_recovery_diagnostics") or []
+        if diagnostics:
+            parts.append("<details><summary>Diagnósticos de recuperación pública</summary>")
+            for diagnostic in diagnostics:
+                law = diagnostic.get("law")
+                code = diagnostic.get("status")
+                parts.append(
+                    "<p>" + (e(law) + " · " if law else "") +
+                    status(code) + " <small>(" + e(code) +
+                    ")</small></p>"
+                )
+            parts.append("</details>")
         if not extracts:
             parts.append("<p>No se recuperaron artículos públicos delimitados; no implica ausencia de legislación.</p>")
         for item in extracts:
             parts.append("<article><p>" + e(item.get("title")) + " · Artículo candidato " + e(item.get("article")) +
-                         " · Página " + e(item.get("start_page")) + "–" + e(item.get("end_page")) +
-                         " · Método: " + e(item.get("extraction_method") or "No especificado") + "</p>" +
+                         " · Página " + e(item.get("start_page")) +
+                         ("–" + e(item.get("end_page"))
+                          if item.get("end_page") is not None
+                          and item.get("end_page") != item.get("start_page")
+                          else "") +
+                         " · Método: " + status(item.get("extraction_method") or "No especificado") +
+                         (" <small>(" + e(item["extraction_method"]) + ")</small>"
+                          if item.get("extraction_method") else "") + "</p>" +
                          "<p class='notice'>" + e(item.get("notice") or "Extracción documental; vigencia y fidelidad pendientes.") + "</p>" +
                          "<details><summary>Texto público recuperado</summary><pre>" + e(item.get("text")) +
                          "</pre><p>Fuente: " + e(item.get("source_url")) + "</p></details></article>")

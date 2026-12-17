@@ -81,10 +81,10 @@ def test_portal_protocol_display(mode):
 
     html = render_mode_protocol(result)
 
-    assert "Protocolo metodologico" in html
-    assert "Dimensiones del analisis" in html
+    assert "Protocolo metodológico" in html
+    assert "Dimensiones del análisis" in html
     assert "Productos esperados" in html
-    assert "certificacion automatica" in html
+    assert "certificación automática" in html
 
 
 def test_portal_protocol_rejects_unknown_mode():
@@ -111,4 +111,4 @@ def test_adversarial_portal_notice():
             prepare_mode_protocol("ADVERSARIAL")
     })
 
-    assert "Generacion externa bloqueada" in html
+    assert "Generación externa bloqueada" in html
