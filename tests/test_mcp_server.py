@@ -1128,3 +1128,65 @@ def test_mcp_uses_test_resource_audience_without_changing_rest_audience():
         "https://elcohe-juris-163-test.onrender.com/mcp"
     )
     assert decode.call_args_list[1].kwargs["audience"] == AUTH0_AUDIENCE
+
+
+from fastapi import HTTPException as _AvailabilityHTTPException
+
+
+
+@pytest.mark.parametrize(
+    "tool",
+    ["extract_decision_passages", "propose_ratio_decidendi"],
+)
+def test_mcp_protocol_document_unavailability(client, tool):
+    arguments = {
+        "url": (
+            "https://transparencia.poderjudicial.gob.do/"
+            "documentos/pdf/BoletinJudicialIndividual/131020036.pdf"
+        ),
+        "expected_court": "SCJ",
+        "expected_number": "36",
+        "legal_issue": "falta de base legal",
+        "limit": 12,
+    }
+
+    with (
+        patch(
+            "mcp_server.auth_access.require_active_user",
+            new=AsyncMock(
+                return_value={"sub": "availability-test", "role": "user"}
+            ),
+        ),
+        patch(
+            "app.fetch_document",
+            new=AsyncMock(
+                side_effect=_AvailabilityHTTPException(
+                    502,
+                    "No fue posible obtener el documento oficial: HTTP 403.",
+                )
+            ),
+        ) as fetch,
+    ):
+        result = _call_mcp(client, tool, arguments, 901)
+
+    fetch.assert_awaited_once()
+
+    assert result["status"] == "ACCESS_FAILED"
+    assert result["http_status"] == 502
+    assert result["document_recovered"] is False
+    assert result["official_source_verified"] is False
+    assert result["identity_verified"] is False
+    assert result["identity_status"] == "NOT_VERIFIED"
+    assert result["passage_status"] == "NOT_VERIFIED"
+    assert result["foundations"] == []
+    assert result["dispositive"] is None
+    assert result["proposed_ratio_decidendi"] is None
+    assert result["ratio_decidendi_verified"] is False
+    assert result["review_required"] is True
+    assert "403" in result["message"]
+
+    if tool == "propose_ratio_decidendi":
+        assert result["supporting_passages"] == []
+        assert result["ratio_candidate_located"] is False
+        assert result["search_executed"] is False
+        assert result["ratio_review_status"] == "PENDING_HUMAN_REVIEW"
