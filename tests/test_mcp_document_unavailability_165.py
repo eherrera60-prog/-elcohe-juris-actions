@@ -63,3 +63,54 @@ def test_successful_extraction_remains_unchanged():
     )
 
     assert result == expected
+
+
+def test_upstream_http_status_is_distinguished():
+    import httpx
+
+    request = SimpleNamespace(
+        url="https://transparencia.poderjudicial.gob.do/test.pdf"
+    )
+
+    async def extractor(_):
+        upstream_request = httpx.Request("GET", request.url)
+        response = httpx.Response(
+            403, request=upstream_request
+        )
+
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(
+                502,
+                "No fue posible obtener el documento oficial: HTTP 403."
+            ) from exc
+
+    result = asyncio.run(
+        _extract_passages_with_availability(extractor, request)
+    )
+
+    assert result["status"] == "ACCESS_FAILED"
+    assert result["http_status"] == 502
+    assert result["internal_http_status"] == 502
+    assert result["upstream_http_status"] == 403
+    assert result["document_recovered"] is False
+    assert result["identity_verified"] is False
+    assert result["ratio_decidendi_verified"] is False
+
+
+def test_unknown_upstream_status_is_not_invented():
+    request = SimpleNamespace(
+        url="https://example.invalid"
+    )
+
+    extractor = AsyncMock(
+        side_effect=HTTPException(502, "ConnectTimeout")
+    )
+
+    result = asyncio.run(
+        _extract_passages_with_availability(extractor, request)
+    )
+
+    assert result["internal_http_status"] == 502
+    assert result["upstream_http_status"] is None

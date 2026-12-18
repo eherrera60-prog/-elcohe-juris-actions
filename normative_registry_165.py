@@ -3582,7 +3582,17 @@ def get_normative_inventory(
                v.page_count, v.source_url,
                v.official_source_verified,
                v.instrument_identity_verified,
-               v.vigency_verified
+               v.vigency_verified,
+               CASE WHEN v.id IS NULL THEN NULL ELSE (
+                   SELECT COUNT(*)
+                   FROM elcohe_normative_article_index a
+                   WHERE a.version_id = v.id
+               ) END AS indexed_article_count,
+               EXISTS (
+                   SELECT 1
+                   FROM elcohe_normative_index_state i
+                   WHERE i.version_id = v.id
+               ) AS article_index_built
         FROM elcohe_normative_documents d
         LEFT JOIN elcohe_normative_versions v
             ON v.document_id = d.id
@@ -3603,7 +3613,9 @@ def get_normative_inventory(
         "page_count", "source_url",
         "official_source_verified",
         "instrument_identity_verified",
-        "vigency_verified"
+        "vigency_verified",
+        "indexed_article_count",
+        "article_index_built"
     )
 
     with connect_db() as conn:

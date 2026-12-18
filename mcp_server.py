@@ -51,10 +51,20 @@ async def _extract_passages_with_availability(extractor, request):
         if exc.status_code != 502:
             raise
 
+        import httpx
+        cause = exc.__cause__
+        upstream_status = (
+            cause.response.status_code
+            if isinstance(cause, httpx.HTTPStatusError)
+            else None
+        )
+
         return {
             "status": "ACCESS_FAILED",
             "error_type": "DOCUMENT_UNAVAILABLE",
             "http_status": exc.status_code,
+            "internal_http_status": exc.status_code,
+            "upstream_http_status": upstream_status,
             "requested_url": str(request.url),
             "candidate_located": False,
             "document_recovered": False,

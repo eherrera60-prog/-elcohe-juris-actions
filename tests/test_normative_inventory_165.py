@@ -45,7 +45,8 @@ def test_inventory_read_only(monkeypatch):
                 "Condominios", "GENERAL", True,
                 2, 1, "a" * 64, 6,
                 "https://ri.gob.do/document.pdf",
-                False, False, False
+                False, False, False,
+                25, True
             )]
 
     class Connection:
@@ -72,3 +73,9 @@ def test_inventory_read_only(monkeypatch):
     assert statements[0][0] == "SET TRANSACTION READ ONLY"
     assert statements[1][0].strip().startswith("SELECT")
     assert statements[1][1] == ("ley", "5038", 101)
+
+
+    assert result["records"][0]["indexed_article_count"] == 25
+    assert result["records"][0]["article_index_built"] is True
+    assert "elcohe_normative_article_index" in statements[1][0]
+    assert "elcohe_normative_index_state" in statements[1][0]
