@@ -30,6 +30,14 @@ def classify_contextual_origin(unit):
 
     text = " ".join((unit.get("text") or "").split())
     normalized = text.lower()
+    if re.fullmatch(
+        r"\d+(?:\.\d+)*\.[a-z]",
+        str(unit.get("foundation_number") or "")
+    ):
+        normalized = re.sub(
+            r"^\s*[a-z]\.\s+", "", normalized
+        )
+
     normalized = re.sub(
         r"^\s*\d{1,3}\s*[).]\s*",
         "",
@@ -114,6 +122,12 @@ def refine_reasoning_origin(unit, base):
     text = re.sub(
         r"^\s*\d+(?:\.\d+)*[.)]?\s*", "", text
     )
+
+    if re.fullmatch(
+        r"\d+(?:\.\d+)*\.[a-z]",
+        str(unit.get("foundation_number") or "")
+    ):
+        text = re.sub(r"^\s*[a-z]\.\s+", "", text)
 
     attribution = unit.get("attribution") or ""
     result = dict(base)
@@ -225,6 +239,46 @@ def refine_reasoning_origin(unit, base):
 
     if mixed_source:
         indicators.append("mixed_source_review_required")
+
+    # Diferenciar transcripciones y planteamientos preliminares
+    # dentro de los fundamentos del Tribunal Constitucional.
+    if re.fullmatch(
+        r"\d+(?:\.\d+)*\.[a-z]",
+        str(unit.get("foundation_number") or "")
+    ):
+        if re.search(
+            r"\bla sentencia\b.{0,160}"
+            r"\b(?:decidio|dispuso|resolvio)\b"
+            r".{0,45}:",
+            text,
+        ):
+            result["reasoning_origin"] = "LOWER_COURT_QUOTATION"
+            indicators.append("quoted_external_judicial_dispositive")
+
+        elif re.search(
+            r"\b(?:el|la parte) recurrente "
+            r"(?:plantea|alega|sostiene|expone|indica)\b",
+            text,
+        ):
+            result["reasoning_origin"] = "PARTY_ARGUMENT"
+            indicators.append("reported_party_submission")
+
+        elif (
+            result.get("reasoning_origin") == "UNDETERMINED"
+            and re.search(
+                r"\b(?:resulta pertinente|"
+                r"corresponde|procede|es necesario)"
+                r".{0,90}\b(?:verificar|determinar|examinar)\b",
+                text,
+            )
+            and re.search(
+                r"\b(?:de ser asi|por una parte|"
+                r"por otra parte|primer aspecto|segundo aspecto)\b",
+                text,
+            )
+        ):
+            indicators.append("preliminary_issue_delimitation")
+
 
     result["origin_classification_indicators"] = list(
         dict.fromkeys(indicators)

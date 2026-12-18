@@ -745,6 +745,9 @@ def extract_numbered_foundations(pages: list[dict], court: str | None = None) ->
     units = []
     current = None
     section = "UNDETERMINED"
+    parent_number = None
+    next_literal = 0
+    literal_scope = False
     for page in pages:
         cleaned = strip_running_furniture(page["text"])
         cleaned = re.sub(r"(?im)^\s*Expediente n[úu]m\..*?(?=\n|$)", "", cleaned)
@@ -755,6 +758,12 @@ def extract_numbered_foundations(pages: list[dict], court: str | None = None) ->
             r"(?<=[.!?;:])([ \t]+)(?=\d{1,3}[).][ \t]*[A-ZÁÉÍÓÚÑ])",
             "\n", cleaned,
         )
+        if court == "TC":
+            cleaned = re.sub(
+                r"(?<=[.!?])([ \t]+)(?=[a-z]\.[ \t]+[A-ZÁÉÍÓÚÑ])",
+                "\n", cleaned,
+            )
+
         for line in cleaned.splitlines():
             line = line.strip()
             if not line:
@@ -797,10 +806,40 @@ def extract_numbered_foundations(pages: list[dict], court: str | None = None) ->
             else:
                 m = (re.match(r"^(\d{1,3})[).]\s*(?=[A-ZÁÉÍÓÚÑ])", line)
                      if section == "DECIDING_COURT" else None)
-            if m:
+            literal_number = None
+
+            if court == "TC" and section == "DECIDING_COURT":
+                if m:
+                    parent_number = m.group(1)
+                    next_literal = 0
+                    literal_scope = bool(
+                        re.search(
+                            r"\bfondo\b",
+                            fold(line)
+                        )
+                    )
+                elif literal_scope and parent_number:
+                    literal = re.match(
+                        r"^([a-z])\.\s+(?=[A-ZÁÉÍÓÚÑ])",
+                        line
+                    )
+
+                    if (
+                        literal
+                        and next_literal < 26
+                        and literal.group(1) == chr(97 + next_literal)
+                    ):
+                        literal_number = (
+                            parent_number + "." + literal.group(1)
+                        )
+                        next_literal += 1
+
+            if m or literal_number:
                 if current:
                     units.append(current)
-                current = {"foundation_number": m.group(1), "page": page["page"],
+                current = {"foundation_number": (
+                               literal_number or m.group(1)
+                           ), "page": page["page"],
                            "end_page": page["page"], "lines": [line],
                            "section": section}
             elif current and section == current["section"]:

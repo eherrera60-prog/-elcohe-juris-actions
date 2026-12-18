@@ -902,7 +902,7 @@ def test_mcp_verified_search_distinguishes_empty_database_from_unavailable(clien
     assert "NO_VERIFIED_DOCUMENTS" not in unavailable["content"][0]["text"]
 
 
-def test_real_tc_0019_24_mcp_proposal_abstains_on_allegations_and_competence(
+def test_real_tc_0019_24_mcp_proposal_selects_substantive_reasoning(
     client,
 ):
     with patch(
@@ -929,9 +929,34 @@ def test_real_tc_0019_24_mcp_proposal_abstains_on_allegations_and_competence(
 
     assert result["identity_status"] == "VERIFIED_IDENTITY"
     assert result["source_status"] == "VERIFIED_SOURCE"
-    assert result["status"] == "NO_ATTRIBUTABLE_PASSAGE_CANDIDATE"
-    assert result["proposed_ratio_decidendi"] is None
-    assert result["supporting_passages"] == []
+    assert result["status"] == "PROVISIONAL_RATIO_CANDIDATE"
+    assert result["proposed_ratio_decidendi"] is not None
+
+    passages = result["supporting_passages"]
+    assert passages
+
+    selected = {
+        item["foundation_number"]
+        for item in passages
+    }
+
+    assert selected == {"10.r"}
+
+    for item in passages:
+        assert item["page"] == 31
+        assert item["attribution_verified"] is False
+        assert item["ratio_decidendi_verified"] is False
+        assert item["review_required"] is True
+        assert item["reasoning_origin"] not in {
+            "PARTY_ARGUMENT",
+            "LOWER_COURT_QUOTATION",
+            "CITED_PRECEDENT",
+            "STATUTORY_QUOTATION",
+        }
+        assert "criminal_non_reformatio_contextual_match" in (
+            item["contextual_relevance_indicators"]
+        )
+        assert item["contextual_relevance_verified"] is False
     assert result["ratio_decidendi_verified"] is False
     assert result["review_required"] is True
 
@@ -1190,3 +1215,61 @@ def test_mcp_protocol_document_unavailability(client, tool):
         assert result["ratio_candidate_located"] is False
         assert result["search_executed"] is False
         assert result["ratio_review_status"] == "PENDING_HUMAN_REVIEW"
+
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    ["verify_official_document", "recover_official_pdf"]
+)
+def test_mcp_scj_document_unavailability_is_controlled(
+    client, tool_name
+):
+    import httpx
+    from fastapi import HTTPException
+
+    url = (
+        "https://transparencia.poderjudicial.gob.do/"
+        "documentos/pdf/BoletinJudicialIndividual/117620016.pdf"
+    )
+
+    async def unavailable(*args, **kwargs):
+        request = httpx.Request("GET", url)
+        response = httpx.Response(403, request=request)
+
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(
+                502,
+                "No fue posible obtener el documento oficial: HTTP 403."
+            ) from exc
+
+    with (
+        patch(
+            "mcp_server.auth_access.require_active_user",
+            new=AsyncMock(return_value={
+                "sub": "test", "role": "user"
+            }),
+        ),
+        patch("app.fetch_document", new=unavailable),
+    ):
+        result = _call_mcp(
+            client,
+            tool_name,
+            {
+                "url": url,
+                "expected_court": "SCJ",
+                "expected_number": "16",
+            },
+            16501 if tool_name == "verify_official_document" else 16502,
+        )
+
+    assert result["status"] == "ACCESS_FAILED"
+    assert result["internal_http_status"] == 502
+    assert result["upstream_http_status"] == 403
+    assert result["document_recovered"] is False
+    assert result["official_source_verified"] is False
+    assert result["identity_verified"] is False
+    assert result["ratio_decidendi_verified"] is False
+    assert result["review_required"] is True

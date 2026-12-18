@@ -261,6 +261,7 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
             or attribution.startswith(excluded_attributions)
             or "explicit_precedent_reference" in indicators
             or "mixed_source_review_required" in indicators
+            or "preliminary_issue_delimitation" in indicators
 
             or passage.get("passage_truncated") is True
             or len(text) < 100
@@ -314,8 +315,38 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
             continue
 
         passage_tokens = tokenize(text)
-        matched_issue = issue_tokens & passage_tokens
-        specific_matches = specific_issue_tokens & passage_tokens
+
+        # Equivalencias juridicas limitadas al problema consultado.
+        # No modifican el pasaje documental ni certifican su autoria.
+        contextual_tokens = set(passage_tokens)
+        contextual_indicators = []
+
+        if (
+            {"reforma", "perjuicio", "imputado"} <= issue_tokens
+            and "imputado" in passage_tokens
+            and re.search(
+                r"\b(?:agrav\w*|empeor\w*|aument\w*|increment\w*)\b",
+                normalized_text,
+            )
+            and re.search(
+                r"\b(?:pena|condena|prision)\b",
+                normalized_text,
+            )
+            and re.search(
+                r"\b(?:violacion|vulneracion|"
+                r"debido proceso|tutela judicial efectiva)\b",
+                normalized_text,
+            )
+        ):
+            contextual_tokens.update(
+                tokenize("reforma perjuicio")
+            )
+            contextual_indicators.append(
+                "criminal_non_reformatio_contextual_match"
+            )
+
+        matched_issue = issue_tokens & contextual_tokens
+        specific_matches = specific_issue_tokens & contextual_tokens
         if specific_issue_tokens and not specific_matches:
             continue
 
@@ -334,15 +365,19 @@ def _rank_ratio_candidates(evidence: dict, legal_issue: str | None) -> list[dict
         shared_outcome = (
             passage_tokens & dispositive_tokens
         ) - generic_outcome_terms
-        context = " ".join(
-            (text, passage.get("following_context") or "")
-        )
-        has_decisional_link = bool(outcome_link.search(context))
+        # La conclusion de otro fundamento no acredita
+        # por si sola el caracter decisorio del pasaje actual.
+        has_decisional_link = bool(outcome_link.search(text))
         if not shared_outcome and not has_decisional_link:
             continue
         candidates.append({
             **passage,
             "issue_terms_matched": sorted(matched_issue),
+            "literal_issue_terms_matched": sorted(
+                issue_tokens & passage_tokens
+            ),
+            "contextual_relevance_indicators": contextual_indicators,
+            "contextual_relevance_verified": False,
             "issue_relevance": round(issue_relevance, 3),
             "dispositive_relationship": (
                 "SHARED_TEXT_WITH_VERIFIED_DISPOSITIVE"
@@ -512,108 +547,140 @@ def install_mcp(
         expected_number: OfficialDecisionNumber,
     ) -> dict:
         """Localiza un PDF en una ficha oficial, lo recupera y verifica separadamente fuente e identidad."""
-        request = official_pdf_request_model(
-            url=url,
-            expected_court=expected_court,
-            expected_number=expected_number,
-        )
-        resolution = await resolve_official_pdf(request)
-        candidates = resolution.get("candidates") or []
-        if not candidates:
+        try:
+            request = official_pdf_request_model(
+                url=url,
+                expected_court=expected_court,
+                expected_number=expected_number,
+            )
+            resolution = await resolve_official_pdf(request)
+            candidates = resolution.get("candidates") or []
+            if not candidates:
+                return {
+                    "status": resolution.get("status", "PDF_NOT_DISCOVERED"),
+                    "candidate_located": False,
+                    "document_recovered": False,
+                    "official_source_verified": False,
+                    "source_status": "NOT_VERIFIED",
+                    "identity_verified": False,
+                    "identity_status": "NOT_VERIFIED",
+                    "passage_status": "NOT_VERIFIED",
+                    "resolution": resolution,
+                    "candidate_count": 0,
+                    "attempts": [],
+                    "review_required": True,
+                }
+
+            attempts = []
+            for candidate_url in candidates[:3]:
+                candidate_request = official_pdf_request_model(
+                    url=candidate_url,
+                    expected_court=expected_court,
+                    expected_number=expected_number,
+                )
+                result = await verify_official_pdf(candidate_request)
+                attempt = {
+                    "candidate_url": candidate_url,
+                    "status": result.get("status"),
+                    "document_type": result.get("document_type"),
+                    "page_count": result.get("page_count"),
+                    "official_source_verified": result.get(
+                        "official_source_verified", False
+                    ),
+                    "identity_verified": result.get("identity_verified", False),
+                    "sha256_pdf": result.get("sha256_pdf"),
+                }
+                attempts.append(attempt)
+                if result.get("identity_verified"):
+                    return {
+                        "status": "IDENTITY_VERIFIED",
+                        "candidate_located": True,
+                        "document_recovered": True,
+                        "official_source_verified": result[
+                            "official_source_verified"
+                        ],
+                        "source_status": (
+                            "VERIFIED_SOURCE"
+                            if result["official_source_verified"]
+                            else "NOT_VERIFIED"
+                        ),
+                        "identity_verified": True,
+                        "identity_status": "VERIFIED_IDENTITY",
+                        "passage_status": "NOT_VERIFIED",
+                        "resolution": resolution,
+                        "candidate_count": len(candidates),
+                        "remaining_candidates_unattempted": (
+                            len(candidates) - len(attempts)
+                        ),
+                        "document": result,
+                        "attempts": attempts,
+                        "review_required": True,
+                    }
+
+            last_result = result
+            recovered = any(
+                attempt["document_type"] == "PDF" for attempt in attempts
+            )
             return {
-                "status": resolution.get("status", "PDF_NOT_DISCOVERED"),
-                "candidate_located": False,
-                "document_recovered": False,
-                "official_source_verified": False,
-                "source_status": "NOT_VERIFIED",
+                "status": (
+                    "DOCUMENT_RECOVERED_IDENTITY_UNVERIFIED"
+                    if recovered else "CANDIDATE_LOCATED_NOT_RECOVERED"
+                ),
+                "candidate_located": True,
+                "document_recovered": recovered,
+                "official_source_verified": any(
+                    attempt["official_source_verified"] for attempt in attempts
+                ),
+                "source_status": (
+                    "VERIFIED_SOURCE"
+                    if any(
+                        attempt["official_source_verified"] for attempt in attempts
+                    )
+                    else "NOT_VERIFIED"
+                ),
                 "identity_verified": False,
                 "identity_status": "NOT_VERIFIED",
                 "passage_status": "NOT_VERIFIED",
                 "resolution": resolution,
-                "candidate_count": 0,
-                "attempts": [],
+                "candidate_count": len(candidates),
+                "remaining_candidates_unattempted": (
+                    len(candidates) - len(attempts)
+                ),
+                "document": last_result,
+                "attempts": attempts,
                 "review_required": True,
             }
+        except HTTPException as exc:
+            if exc.status_code != 502:
+                raise
 
-        attempts = []
-        for candidate_url in candidates[:3]:
-            candidate_request = official_pdf_request_model(
-                url=candidate_url,
-                expected_court=expected_court,
-                expected_number=expected_number,
+            import httpx
+
+            cause = exc.__cause__
+            upstream_status = (
+                cause.response.status_code
+                if isinstance(cause, httpx.HTTPStatusError)
+                else None
             )
-            result = await verify_official_pdf(candidate_request)
-            attempt = {
-                "candidate_url": candidate_url,
-                "status": result.get("status"),
-                "document_type": result.get("document_type"),
-                "page_count": result.get("page_count"),
-                "official_source_verified": result.get(
-                    "official_source_verified", False
-                ),
-                "identity_verified": result.get("identity_verified", False),
-                "sha256_pdf": result.get("sha256_pdf"),
-            }
-            attempts.append(attempt)
-            if result.get("identity_verified"):
-                return {
-                    "status": "IDENTITY_VERIFIED",
-                    "candidate_located": True,
-                    "document_recovered": True,
-                    "official_source_verified": result[
-                        "official_source_verified"
-                    ],
-                    "source_status": (
-                        "VERIFIED_SOURCE"
-                        if result["official_source_verified"]
-                        else "NOT_VERIFIED"
-                    ),
-                    "identity_verified": True,
-                    "identity_status": "VERIFIED_IDENTITY",
-                    "passage_status": "NOT_VERIFIED",
-                    "resolution": resolution,
-                    "candidate_count": len(candidates),
-                    "remaining_candidates_unattempted": (
-                        len(candidates) - len(attempts)
-                    ),
-                    "document": result,
-                    "attempts": attempts,
-                    "review_required": True,
-                }
 
-        last_result = result
-        recovered = any(
-            attempt["document_type"] == "PDF" for attempt in attempts
-        )
-        return {
-            "status": (
-                "DOCUMENT_RECOVERED_IDENTITY_UNVERIFIED"
-                if recovered else "CANDIDATE_LOCATED_NOT_RECOVERED"
-            ),
-            "candidate_located": True,
-            "document_recovered": recovered,
-            "official_source_verified": any(
-                attempt["official_source_verified"] for attempt in attempts
-            ),
-            "source_status": (
-                "VERIFIED_SOURCE"
-                if any(
-                    attempt["official_source_verified"] for attempt in attempts
-                )
-                else "NOT_VERIFIED"
-            ),
-            "identity_verified": False,
-            "identity_status": "NOT_VERIFIED",
-            "passage_status": "NOT_VERIFIED",
-            "resolution": resolution,
-            "candidate_count": len(candidates),
-            "remaining_candidates_unattempted": (
-                len(candidates) - len(attempts)
-            ),
-            "document": last_result,
-            "attempts": attempts,
-            "review_required": True,
-        }
+            return {
+                "status": "ACCESS_FAILED",
+                "error_type": "DOCUMENT_UNAVAILABLE",
+                "http_status": exc.status_code,
+                "internal_http_status": exc.status_code,
+                "upstream_http_status": upstream_status,
+                "requested_url": str(url),
+                "candidate_located": False,
+                "document_recovered": False,
+                "official_source_verified": False,
+                "identity_verified": False,
+                "source_status": "NOT_VERIFIED",
+                "identity_status": "NOT_VERIFIED",
+                "passage_status": "NOT_VERIFIED",
+                "ratio_decidendi_verified": False,
+                "review_required": True,
+                "message": str(exc.detail),
+            }
 
     @mcp.tool(annotations=ToolAnnotations(
         readOnlyHint=True,
@@ -873,30 +940,62 @@ def install_mcp(
         expected_number: OfficialDecisionNumber | None = None,
     ) -> dict:
         """Verifica una fuente oficial mediante el endpoint REST existente; no determina la ratio decidendi."""
-        request = verify_request_model(
-            url=url,
-            expected_court=expected_court,
-            expected_number=expected_number,
-        )
-        result = await verify_document(request)
-        identity_verified = bool(
-            expected_court
-            and expected_number
-            and result.get("expected_court_match")
-            and result.get("expected_number_match")
-        )
-        return {
-            **result,
-            "document_recovered": result.get("document_type") == "PDF",
-            "official_source_verified": bool(result.get("official_domain")),
-            "identity_verified": identity_verified,
-            "identity_status": (
-                "VERIFIED_IDENTITY" if identity_verified else "NOT_VERIFIED"
-            ),
-            "passage_status": "NOT_VERIFIED",
-            "ratio_decidendi_verified": False,
-            "review_required": True,
-        }
+        try:
+            request = verify_request_model(
+                url=url,
+                expected_court=expected_court,
+                expected_number=expected_number,
+            )
+            result = await verify_document(request)
+            identity_verified = bool(
+                expected_court
+                and expected_number
+                and result.get("expected_court_match")
+                and result.get("expected_number_match")
+            )
+            return {
+                **result,
+                "document_recovered": result.get("document_type") == "PDF",
+                "official_source_verified": bool(result.get("official_domain")),
+                "identity_verified": identity_verified,
+                "identity_status": (
+                    "VERIFIED_IDENTITY" if identity_verified else "NOT_VERIFIED"
+                ),
+                "passage_status": "NOT_VERIFIED",
+                "ratio_decidendi_verified": False,
+                "review_required": True,
+            }
+        except HTTPException as exc:
+            if exc.status_code != 502:
+                raise
+
+            import httpx
+
+            cause = exc.__cause__
+            upstream_status = (
+                cause.response.status_code
+                if isinstance(cause, httpx.HTTPStatusError)
+                else None
+            )
+
+            return {
+                "status": "ACCESS_FAILED",
+                "error_type": "DOCUMENT_UNAVAILABLE",
+                "http_status": exc.status_code,
+                "internal_http_status": exc.status_code,
+                "upstream_http_status": upstream_status,
+                "requested_url": str(url),
+                "candidate_located": False,
+                "document_recovered": False,
+                "official_source_verified": False,
+                "identity_verified": False,
+                "source_status": "NOT_VERIFIED",
+                "identity_status": "NOT_VERIFIED",
+                "passage_status": "NOT_VERIFIED",
+                "ratio_decidendi_verified": False,
+                "review_required": True,
+                "message": str(exc.detail),
+            }
 
     @mcp.tool(annotations=ToolAnnotations(
         readOnlyHint=False,
