@@ -100,6 +100,85 @@ def extract_pages(data: bytes):
     ]
 
 
+
+def documentary_article_headings(text, *, historical=False):
+    """Recognize explicit headings without reconstructing OCR digits."""
+    headings = list(ARTICLE_HEADER.finditer(text))
+
+    if not historical:
+        return headings
+
+    extra = re.compile(
+        r"(?im)^[ \t]*[¿¡|.:;,'!]*[ \t]*"
+        r"art[.,][ \t]+(\d+)"
+        r"(?=[ \t]*[.,:–—-])"
+    )
+
+    combined = sorted(
+        {h.start(): h for h in [
+            *extra.finditer(text), *headings
+        ]}.values(),
+        key=lambda h: h.start()
+    )
+
+    return [
+        h for h in combined
+        if not re.match(
+            r"(?:[ \t]*[.,:][ \t]*\d|"
+            r"[ \t]+[lI|]?[0-9])",
+            text[h.end(1):]
+        )
+    ]
+
+
+def select_historical_845_headings(text, headings):
+    """Separate explicit amending provisions from embedded articles."""
+    selected = []
+
+    for heading in headings:
+        value = heading.group(1)
+
+        if not value.isdigit():
+            continue
+
+        number = int(value)
+
+        if not 1 <= number <= 11:
+            continue
+
+        following = text[heading.end(1):]
+        following = re.sub(
+            r"^[\s.,:–—-]+", "", following
+        )
+        following = " ".join(following.split())
+
+        if number == 1:
+            pattern = r"se\s+modifican\s+los\s+art[ií]culos"
+        elif number == 11:
+            pattern = r"la\s+presente\s+ley\s+entrar"
+        else:
+            pattern = (
+                r"(?:se\s+(?:modifica|agrega|"
+                r"adiciona|deroga|sustituye)|"
+                r"el\s+art[ií]culo\s+\d+"
+                r".{0,100}?queda\s+enmend|"
+                r"los\s+plazos\s+establecidos)"
+            )
+
+        if re.match(pattern, following, re.I):
+            selected.append(heading)
+
+    numbers = [int(h.group(1)) for h in selected]
+
+    if len(numbers) != len(set(numbers)):
+        return None
+
+    if not numbers or numbers[0] != 1:
+        return None
+
+    return selected
+
+
 def _locate_article_documentary_base(pages, article, instrument_number=None, *, historical=False):
     target = str(article).strip().upper().replace("–", "-")
 
@@ -122,25 +201,49 @@ def _locate_article_documentary_base(pages, article, instrument_number=None, *, 
             if offset <= position
         )
 
-    headings = list(ARTICLE_HEADER.finditer(combined))
-    if historical:
-        # Accept punctuation noise, never infer a missing or damaged digit.
-        extra = re.compile(r"(?im)^[ \t]*[¿¡|.:;,]?[ \t]*art[.,][ \t]+(\d+)(?=[ \t]*[.,:–—-])")
-        headings = sorted({h.start(): h for h in [*extra.finditer(combined), *headings]}.values(), key=lambda h: h.start())
-        # A comma followed by another digit may be a damaged multi-digit number.
-        # Never turn it into a shorter article number.
-        headings = [h for h in headings if not re.match(r"(?:[ \t]*[.,:][ \t]*\d|[ \t]+[lI|]?[0-9])", combined[h.end(1):])]
+    headings = documentary_article_headings(
+        combined, historical=historical
+    )
 
+    if str(instrument_number) == "845" and historical:
+        selected = select_historical_845_headings(
+            combined, headings
+        )
+
+        if selected is None:
+            return {**(result(
+                "AMENDING_BOUNDARY_REVIEW_REQUIRED",
+                article=target
+            )), "boundary_review_required": True, "article_recovery_complete": False, "article_verified": False, "review_required": True, "candidates": []}
+
+        headings = selected
+
+        # Missing or disordered outer boundaries must not
+        # silently produce a complete article candidate.
+        numbers = [int(h.group(1)) for h in headings]
+
+        if target.isdigit() and int(target) in numbers:
+            requested = int(target)
+            position = numbers.index(requested)
+
+            if requested < 11 and (
+                position + 1 >= len(numbers)
+                or numbers[position + 1] != requested + 1
+            ):
+                return {**(result(
+                    "AMENDING_BOUNDARY_REVIEW_REQUIRED",
+                    article=target
+                )), "boundary_review_required": True, "article_recovery_complete": False, "article_verified": False, "review_required": True, "candidates": []}
 
     if str(instrument_number) == "44-26":
         selected = select_amending_article_headings(
             combined, headings
         )
         if selected is None:
-            return result(
+            return {**(result(
                 "AMENDING_BOUNDARY_REVIEW_REQUIRED",
                 article=target
-            )
+            )), "boundary_review_required": True, "article_recovery_complete": False, "article_verified": False, "review_required": True, "candidates": []}
         headings = selected
         numbers = [int(h.group(1)) for h in headings]
 
@@ -149,10 +252,10 @@ def _locate_article_documentary_base(pages, article, instrument_number=None, *, 
 
             if requested in numbers and requested < 31:
                 if requested + 1 not in numbers:
-                    return result(
+                    return {**(result(
                         "AMENDING_BOUNDARY_REVIEW_REQUIRED",
                         article=target
-                    )
+                    )), "boundary_review_required": True, "article_recovery_complete": False, "article_verified": False, "review_required": True, "candidates": []}
 
     matches = []
 
@@ -389,7 +492,7 @@ def identify_instrument(pages, kind, number):
     )
 
 
-def locate_instrument_article(
+def _locate_instrument_article_before_safety(
     pages, kind, number, article
 ):
     identity = identify_instrument(
@@ -454,7 +557,10 @@ def locate_instrument_article(
     evidence = locate_article(
         scoped, article,
         instrument_number=identity["instrument_number"],
-        historical=bool(candidate.get("historical_formula"))
+        historical=(
+            bool(candidate.get("historical_formula"))
+            or identity["instrument_number"] in {"834", "845"}
+        )
     )
 
     evidence.update({
@@ -469,6 +575,35 @@ def locate_instrument_article(
     })
 
     return evidence
+
+
+
+def locate_instrument_article(pages, kind, number, article):
+    result = _locate_instrument_article_before_safety(
+        pages, kind, number, article
+    )
+
+    if (
+        str(kind).lower() == "ley"
+        and str(number) == "834"
+        and result.get("status") == "ARTICLE_CANDIDATE"
+    ):
+        body = separate_legislative_closure(pages)["body_pages"]
+        safe = historical_834_safe_numbers(body)
+
+        if str(article).strip() not in safe:
+            result = {
+                **result,
+                "status": "HISTORICAL_BOUNDARY_REVIEW_REQUIRED",
+                "documentary_candidates": result.get("candidates", []),
+                "candidates": [],
+                "article_verified": False,
+                "article_recovery_complete": False,
+                "boundary_review_required": True,
+                "review_required": True,
+            }
+
+    return result
 
 
 # Evidencia normativa integrada y revisión temporal.
@@ -630,6 +765,21 @@ def separate_legislative_closure(pages):
             continue
 
         match = LEGISLATIVE_CLOSURE.search(text)
+
+        historical_match = re.search(
+            r"(?im)^[ \t]*[¡¿|\"']?[ \t]*"
+            r"d?ada\s+en\s+la\s+"
+            r"(?:sala|saa|salo)\s+de\s+sesiones\s+"
+            r"(?:del\s+senado|de\s+la\s+"
+            r"c[aá]mara\s+de\s+diputados)\s*,",
+            text
+        )
+
+        if historical_match and (
+            match is None
+            or historical_match.start() < match.start()
+        ):
+            match = historical_match
 
         if match:
             body.append({
@@ -941,11 +1091,143 @@ def identify_named_document(pages, identity):
     )
 
 
+
+def separate_penal_embedded_law_712(pages):
+    """Separa la Ley 712 reproducida dentro del Codigo Penal."""
+    start_pattern = re.compile(
+        r"(?im)^[ \t]*ley\s+712\s+del\s+27\s+de\s+"
+        r"junio\s+del?\s+1927\b"
+    )
+    end_pattern = re.compile(
+        r"(?im)^[ \t]*art\.\s+173\s*[.\-–—:]"
+    )
+
+    starts = [
+        (i, match.start())
+        for i, page in enumerate(pages)
+        for match in start_pattern.finditer(page["text"])
+    ]
+
+    if len(starts) != 1:
+        return pages
+
+    start_page, start_offset = starts[0]
+
+    ends = [
+        (i, match.start())
+        for i in range(start_page, len(pages))
+        for match in end_pattern.finditer(pages[i]["text"])
+        if i > start_page or match.start() > start_offset
+    ]
+
+    if len(ends) != 1:
+        return pages
+
+    end_page, end_offset = ends[0]
+
+    if end_page - start_page > 5:
+        return pages
+
+    fragment = "\n".join(
+        page["text"]
+        for page in pages[start_page:end_page+1]
+    )
+
+    if not re.search(
+        r"(?i)art\.\s+172\b", fragment
+    ):
+        return pages
+
+    result_pages = []
+
+    for i, page in enumerate(pages):
+        text = page["text"]
+
+        if start_page == end_page == i:
+            text = (
+                text[:start_offset]
+                + "\n"
+                + text[end_offset:]
+            )
+        elif i == start_page:
+            text = text[:start_offset]
+        elif i == end_page:
+            text = text[end_offset:]
+        elif start_page < i < end_page:
+            text = ""
+
+        result_pages.append({
+            **page,
+            "text": text
+        })
+
+    return result_pages
+
+
+def historical_834_safe_numbers(pages):
+    """Seleccion conservadora sin reconstruir numeros OCR."""
+    from collections import Counter
+
+    numbers = [
+        int(match.group(1))
+        for page in pages
+        for match in documentary_article_headings(
+            page["text"], historical=True
+        )
+        if match.group(1).isdigit()
+    ]
+
+    counts = Counter(numbers)
+
+    # Numeraciones inseguras comprobadas documentalmente.
+    excluded = {7, 94, 107, 181, 183}
+
+    safe = set()
+
+    for i, number in enumerate(numbers):
+        if not 1 <= number <= 144:
+            continue
+
+        if number in excluded or counts[number] != 1:
+            continue
+
+        # No indexar como articulo completo cuando
+        # falta el encabezado inmediatamente siguiente.
+        if i + 1 >= len(numbers):
+            continue
+
+        if numbers[i+1] != number + 1:
+            continue
+
+        if i > 0 and numbers[i-1] >= number:
+            continue
+
+        safe.add(str(number))
+
+    return safe
+
+
 def locate_named_document_article(
     pages, identity, article
 ):
+    if identity["instrument_number"] == "CODIGO_PENAL":
+        pages = separate_penal_embedded_law_712(pages)
+
     candidate = identity["candidates"][0]
     scoped = []
+    penal_started = False
+
+    penal_anchor_available = (
+        identity["instrument_number"] == "CODIGO_PENAL"
+        and any(
+            re.search(
+                r"(?im)^[ \t]*art\.\s+1\s*[.\-–—: ]+"
+                r"la\s+infracci[oó]n\s+que\s+las\s+leyes",
+                p["text"]
+            )
+            for p in pages
+        )
+    )
 
     for page in pages:
         if page["page"] < candidate["page"]:
@@ -955,6 +1237,20 @@ def locate_named_document_article(
 
         if page["page"] == candidate["page"]:
             text = text[candidate["offset"]:]
+
+        if penal_anchor_available:
+            if not penal_started:
+                first = re.search(
+                    r"(?im)^[ \t]*art\.\s+1\s*[.\-–—: ]+"
+                    r"la\s+infracci[oó]n\s+que\s+las\s+leyes",
+                    text
+                )
+
+                if first:
+                    text = text[first.start():]
+                    penal_started = True
+                else:
+                    continue
 
         following = next(
             (
@@ -997,6 +1293,7 @@ def locate_named_document_article(
     })
 
     return evidence
+
 
 
 def select_amending_article_headings(text, headings):

@@ -14,14 +14,13 @@ def test_historical_amending_introduction():
 
     r = locate_article(pages, "1", "845", historical=True)
 
-    assert r["status"] == "ARTICLE_AMBIGUOUS"
+    assert r["status"] == "AMENDING_BOUNDARY_REVIEW_REQUIRED"
     assert r["boundary_review_required"] is True
     assert r["article_recovery_complete"] is False
     assert r["article_verified"] is False
-    assert len(r["candidates"]) == 2
-    assert r["preferred_candidate"]["boundary_role"] == (
-        "AMENDING_INTRODUCTION_CANDIDATE"
-    )
+    assert r["review_required"] is True
+    assert r["candidates"] == []
+    assert "preferred_candidate" not in r
 
 
 def test_unrelated_instrument():

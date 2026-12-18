@@ -2951,7 +2951,7 @@ USING GIN (to_tsvector('spanish',candidate_text));
 
 def build_normative_article_index(pages,kind,number):
     from normative_engine_165 import (
-        ARTICLE_HEADER,
+        documentary_article_headings,
         locate_instrument_article
     )
 
@@ -2960,8 +2960,21 @@ def build_normative_article_index(pages,kind,number):
     articles = list(dict.fromkeys(
         heading.group(1).upper().replace("–","-")
         for page in body
-        for heading in ARTICLE_HEADER.finditer(page["text"])
+        for heading in documentary_article_headings(
+            page["text"],
+            historical=str(number) in {"834", "845"}
+        )
     ))
+
+    if str(kind).lower() == "ley" and str(number) == "834":
+        from normative_engine_165 import historical_834_safe_numbers
+
+        safe = historical_834_safe_numbers(body)
+
+        articles = [
+            article for article in articles
+            if article in safe
+        ]
 
     indexed = []
 
@@ -3021,8 +3034,8 @@ def ensure_normative_article_index(conn,actor):
             """,(version_id,))
 
             cur.execute("""
-                SELECT 1 FROM elcohe_normative_index_state
-                WHERE version_id=%s AND parser_revision=2
+                SELECT 1 FROM elcohe_normative_index_state s
+                WHERE s.version_id=%s AND s.parser_revision=2
             """,(version_id,))
 
             if cur.fetchone():
@@ -3043,11 +3056,31 @@ def ensure_normative_article_index(conn,actor):
             if [p["page"] for p in pages] != list(
                 range(1,count+1)
             ):
+                # Incomplete pages require controlled documentary repair.
+                cur.execute("""
+                    INSERT INTO elcohe_normative_index_state
+                    (version_id,parser_revision) VALUES (%s,2)
+                    ON CONFLICT(version_id)
+                    DO UPDATE SET
+                        parser_revision=2,indexed_at=NOW()
+                """,(version_id,))
                 continue
 
             articles = build_normative_article_index(
                 pages,kind,number
             )
+
+            if not articles:
+                # Record the processing attempt, not article verification.
+                # Preserve existing rows and prevent repeated rebuilding.
+                cur.execute("""
+                    INSERT INTO elcohe_normative_index_state
+                    (version_id,parser_revision) VALUES (%s,2)
+                    ON CONFLICT(version_id)
+                    DO UPDATE SET
+                        parser_revision=2,indexed_at=NOW()
+                """,(version_id,))
+                continue
 
             cur.execute(
                 "DELETE FROM elcohe_normative_article_index "
@@ -3077,6 +3110,7 @@ def ensure_normative_article_index(conn,actor):
                 DO UPDATE SET
                     parser_revision=2,indexed_at=NOW()
             """,(version_id,))
+
 
 
 def search_normative_articles(query,actor,limit=24):
