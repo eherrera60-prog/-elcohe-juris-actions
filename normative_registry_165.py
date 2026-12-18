@@ -3583,6 +3583,46 @@ def retrieve_normative_context(query, actor):
 SUBSTANTIVE_AMENDMENTS_44_26["211"] = "21"
 
 
+
+def describe_normative_index(record):
+    """Distinguish processing, candidate coverage and legal verification."""
+    result = dict(record)
+
+    version_exists = result.get("version_id") is not None
+    processed = bool(
+        version_exists and result.get("article_index_built")
+    )
+    count = result.get("indexed_article_count")
+    indexed = bool(version_exists and count is not None and count > 0)
+
+    if not version_exists:
+        status = "NO_DOCUMENT_VERSION"
+    elif indexed and processed:
+        status = "INDEXED_CANDIDATES"
+    elif indexed:
+        status = "INDEXED_WITHOUT_STATE"
+    elif processed:
+        status = "PROCESSED_EMPTY"
+    else:
+        status = "NOT_PROCESSED"
+
+    result.update(
+        document_version_registered=version_exists,
+        index_processing_recorded=processed,
+        article_index_built=indexed,
+        index_status=status,
+        indexed_candidates_available=indexed,
+        candidate_coverage_complete=None,
+        coverage_status=(
+            "NOT_ASSESSED" if version_exists else "NOT_APPLICABLE"
+        ),
+        index_constitutes_legal_verification=False,
+        index_review_required=version_exists,
+    )
+
+    return result
+
+
 def get_normative_inventory(
     actor, instrument_type=None,
     instrument_number=None, limit=100
@@ -3664,7 +3704,7 @@ def get_normative_inventory(
         "count": min(len(rows), limit),
         "truncated": len(rows) > limit,
         "records": [
-            dict(zip(fields, row))
+            describe_normative_index(dict(zip(fields, row)))
             for row in rows[:limit]
         ]
     }
