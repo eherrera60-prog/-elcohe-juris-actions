@@ -95,7 +95,37 @@ def locate_historical_article(pdf, pages, kind, number, article, sha, url, prove
         return failure
     # The caller selects the exact registered instrument/version by number.
     # Do not infer missing digits or certify the boundaries of OCR passages.
-    evidence = locate_article(pages, article, instrument_number=number, historical=True)
+    from normative_engine_165 import (
+        separate_legislative_closure,
+        historical_834_safe_numbers,
+    )
+
+    body = separate_legislative_closure(pages)["body_pages"]
+
+    evidence = locate_article(
+        body, article,
+        instrument_number=number,
+        historical=True
+    )
+
+    if (
+        str(number) == "834"
+        and evidence.get("candidates")
+        and str(article).strip() not in
+            historical_834_safe_numbers(body)
+    ):
+        evidence = {
+            **evidence,
+            "status": "HISTORICAL_BOUNDARY_REVIEW_REQUIRED",
+            "documentary_candidates": evidence["candidates"],
+            "candidates": [],
+            "article_recovery_complete": False,
+            "boundary_review_required": True,
+            "article_verified": False,
+            "vigency_verified": False,
+            "review_required": True,
+        }
+
     evidence['identity_basis'] = 'REGISTERED_HISTORICAL_DERIVATIVE_PENDING_REVIEW'
     for candidate in evidence.get('candidates', []):
         candidate.update(identity_basis=evidence['identity_basis'],

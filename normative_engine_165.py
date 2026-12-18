@@ -285,6 +285,13 @@ def _locate_article_documentary_base(pages, article, instrument_number=None, *, 
             "end_page": page_at(max(heading.start(), end - 1)),
             "text": passage[:12000],
             "truncated": len(passage) > 12000,
+            "technical_truncation": len(passage) > 12000,
+            "article_recovery_complete": False,
+            "documentary_completeness_status": (
+                "TECHNICALLY_TRUNCATED"
+                if len(passage) > 12000
+                else "DOCUMENTARY_COMPLETENESS_PENDING_REVIEW"
+            ),
             "following_article_detected": index + 1 < len(headings),
         })
 
@@ -1207,10 +1214,103 @@ def historical_834_safe_numbers(pages):
     return safe
 
 
+
+def recover_penal_712_documentary_link(pages):
+    """Recupera la ley sustitutiva sin atribuirla al articulado original."""
+    start_pattern = re.compile(
+        r"(?im)^[ \t]*ley\s+712\s+del\s+27\s+de\s+"
+        r"junio\s+del?\s+1927\b"
+    )
+    end_pattern = re.compile(
+        r"(?im)^[ \t]*art\.\s+173\s*[.\-–—:]"
+    )
+
+    starts = [
+        (i, m.start())
+        for i, page in enumerate(pages)
+        for m in start_pattern.finditer(page["text"])
+    ]
+
+    if len(starts) != 1:
+        return None
+
+    first, offset = starts[0]
+
+    ends = [
+        (i, m.start())
+        for i in range(first, len(pages))
+        for m in end_pattern.finditer(pages[i]["text"])
+        if i > first or m.start() > offset
+    ]
+
+    if len(ends) != 1:
+        return None
+
+    last, end_offset = ends[0]
+
+    if last - first > 5:
+        return None
+
+    preceding = pages[first]["text"][:offset]
+
+    if not re.search(
+        r"(?is)art\.\s+172\b.{0,500}ley\s+712\b",
+        preceding
+    ):
+        return None
+
+    fragments = []
+
+    for i in range(first, last + 1):
+        text = pages[i]["text"]
+        begin = offset if i == first else 0
+        end = end_offset if i == last else len(text)
+        fragments.append(text[begin:end])
+
+    text = "\n".join(fragments).strip()
+
+    if not text:
+        return None
+
+    headings = documentary_article_headings(
+        text, historical=True
+    )
+
+    numbers = [m.group(1) for m in headings]
+
+    return {
+        "instrument_type": "ley",
+        "instrument_number": "712",
+        "instrument_date": "1927-06-27",
+        "documentary_relationship":
+            "REPRODUCED_SUBSTITUTING_INSTRUMENT",
+        "referenced_article": "172",
+        "start_page": pages[first]["page"],
+        "end_page": pages[last]["page"],
+        "text": text[:12000],
+        "truncated": len(text) > 12000,
+        "detected_article_headings": numbers,
+        "expected_headings_detected":
+            numbers == ["1", "2", "3", "4", "5"],
+        "documentary_boundary_detected": True,
+        "article_recovery_complete": False,
+        "official_source_verified": False,
+        "instrument_identity_verified": False,
+        "article_verified": False,
+        "vigency_verified": False,
+        "review_required": True,
+    }
+
+
 def locate_named_document_article(
     pages, identity, article
 ):
+    documentary_link = None
+
     if identity["instrument_number"] == "CODIGO_PENAL":
+        if str(article).strip() == "172":
+            documentary_link = recover_penal_712_documentary_link(pages)
+
         pages = separate_penal_embedded_law_712(pages)
 
     candidate = identity["candidates"][0]
@@ -1282,6 +1382,25 @@ def locate_named_document_article(
 
     evidence = locate_article(scoped, article)
 
+    if identity["instrument_number"] == "CODIGO_PENAL":
+        for item in evidence.get("candidates", []):
+            if str(article).strip() == "173":
+                text = item.get("text", "")
+                boundary = re.search(
+                    r"(?im)^[ \t]*P[AÁ]RRAFO\s+II\s*"
+                    r"[.:–—-]*\s*CONCUSIONES\s+COMETIDAS\s+"
+                    r"POR\s+LOS\s+FUNCIONARIOS\s+P[UÚ]BLICOS"
+                    r"[ \t.]*\s*\Z",
+                    text
+                )
+
+                if boundary and not text[boundary.end():].strip():
+                    item["following_section_heading"] = (
+                        boundary.group(0).strip()
+                    )
+                    item["text"] = text[:boundary.start()].rstrip()
+                    item["section_boundary_detected"] = True
+
     evidence.update({
         "instrument_type": "instrumento",
         "instrument_number": identity["instrument_number"],
@@ -1291,6 +1410,27 @@ def locate_named_document_article(
         "vigency_verified": False,
         "review_required": True
     })
+
+    if (
+        identity["instrument_number"] == "CODIGO_PENAL"
+        and str(article).strip() == "172"
+    ):
+        for item in evidence.get("candidates", []):
+            if re.search(
+                r"(?i)ley\s+712\b", item.get("text", "")
+            ):
+                item["article_recovery_complete"] = False
+                item["documentary_relationship_review_required"] = True
+                item["documentary_completeness_status"] = (
+                    "SUBSTITUTING_INSTRUMENT_RECOVERED_PENDING_REVIEW"
+                    if documentary_link is not None
+                    else "SUBSTITUTING_INSTRUMENT_NOT_RECOVERED"
+                )
+
+                if documentary_link is not None:
+                    item["related_normative_documents"] = [
+                        documentary_link
+                    ]
 
     return evidence
 

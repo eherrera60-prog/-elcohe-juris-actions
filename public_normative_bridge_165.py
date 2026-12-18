@@ -50,6 +50,21 @@ def extract_public_articles(data, identity, articles, *, pages=None):
 
 async def recover_public_articles(query, diagnostics=None):
     diagnostics = diagnostics if diagnostics is not None else []
+
+    from normative_registry_165 import (
+        explicit_historical_penal_selection
+    )
+
+    if explicit_historical_penal_selection(query):
+        diagnostics.append({
+            "status": "EXPLICIT_HISTORICAL_EDITION_SELECTED",
+            "public_recovery_deferred": True,
+            "reason": "REGISTERED_HISTORICAL_EDITION_REQUESTED",
+            "vigency_verified": False,
+            "review_required": True,
+        })
+        return []
+
     route = legal_route(query)
     routes = legal_routes(query)
     if len(routes) > 1 and all(r['article'] for r in routes):

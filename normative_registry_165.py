@@ -2780,6 +2780,35 @@ def search_thematic_normative_evidence(
     return response
 
 
+
+def explicit_historical_penal_selection(query):
+    """Seleccion documental expresa, sin determinar vigencia."""
+    import unicodedata
+
+    text = "".join(
+        c for c in unicodedata.normalize(
+            "NFKD", query.casefold()
+        )
+        if not unicodedata.combining(c)
+    )
+
+    text = " ".join(text.split())
+
+    if re.search(
+        r"\b(?:compar\w*|contrastar|versus|vs)\b"
+        r"|\b74-25\b|\b97-25\b",
+        text
+    ):
+        return False
+
+    return bool(re.search(
+        r"\bcodigo penal(?: dominicano)?\s+"
+        r"(?:historico|(?:de\s+)?1884"
+        r"|(?:de\s+)?(?:la\s+)?edicion\s+(?:de\s+)?2007)\b",
+        text
+    ))
+
+
 def _retrieve_normative_context_base(query, actor):
     from normative_engine_165 import named_normative_reference
 
@@ -2857,6 +2886,15 @@ def _retrieve_normative_context_base(query, actor):
             }
 
         if named["references"]:
+            if (
+                identities == {"CODIGO_PENAL"}
+                and explicit_historical_penal_selection(query)
+            ):
+                named = {
+                    **named,
+                    "explicit_historical_selection": True
+                }
+
             return retrieve_named_normative_evidence(
                 named, actor
             )
@@ -3298,6 +3336,17 @@ def retrieve_named_normative_evidence(named, actor):
                 ),
             ]
 
+            historical_selected = (
+                identity == "CODIGO_PENAL"
+                and named.get("explicit_historical_selection") is True
+            )
+
+            if historical_selected:
+                alternatives = [
+                    alternative for alternative in alternatives
+                    if alternative[0] == "HISTORICAL_REGISTERED_TEXT"
+                ]
+
             available = []
             unavailable = []
 
@@ -3330,8 +3379,14 @@ def retrieve_named_normative_evidence(named, actor):
             ).append({
                 "instrument_identity": identity,
                 "article": article,
-                "status": "TEMPORAL_REVIEW_REQUIRED",
+                "status": (
+                    "EXPLICIT_HISTORICAL_DOCUMENT_SELECTION"
+                    if historical_selected
+                    else "TEMPORAL_REVIEW_REQUIRED"
+                ),
                 "linked_law": number,
+                "explicit_historical_selection": historical_selected,
+                "later_legislative_text_requested": not historical_selected,
                 "available_versions": len({item["retrieval_basis"] for item in available}),
                 "unavailable_references": unavailable,
                 "automatic_version_selection": False,
