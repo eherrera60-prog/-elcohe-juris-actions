@@ -41,6 +41,39 @@ _authenticated_mcp_user: ContextVar[dict | None] = ContextVar(
 )
 
 
+
+async def _extract_passages_with_availability(extractor, request):
+    from fastapi import HTTPException
+
+    try:
+        return await extractor(request)
+    except HTTPException as exc:
+        if exc.status_code != 502:
+            raise
+
+        return {
+            "status": "ACCESS_FAILED",
+            "error_type": "DOCUMENT_UNAVAILABLE",
+            "http_status": exc.status_code,
+            "requested_url": str(request.url),
+            "candidate_located": False,
+            "document_recovered": False,
+            "official_source_verified": False,
+            "source_status": "NOT_VERIFIED",
+            "identity_verified": False,
+            "identity_status": "NOT_VERIFIED",
+            "passage_status": "NOT_VERIFIED",
+            "dispositive_status": "NOT_VERIFIED",
+            "foundations": [],
+            "passages": [],
+            "dispositive": None,
+            "proposed_ratio_decidendi": None,
+            "ratio_decidendi_verified": False,
+            "review_required": True,
+            "message": str(exc.detail),
+        }
+
+
 def _resource_url(request: Request) -> str:
     return auth_access.mcp_resource_url(request)
 
@@ -593,7 +626,7 @@ def install_mcp(
             legal_issue=legal_issue,
             limit=limit,
         )
-        return await extract_passages(request)
+        return await _extract_passages_with_availability(extract_passages, request)
 
     @mcp.tool(annotations=ToolAnnotations(
         readOnlyHint=True,
@@ -616,7 +649,15 @@ def install_mcp(
             legal_issue=legal_issue,
             limit=limit,
         )
-        evidence = await extract_passages(request)
+        evidence = await _extract_passages_with_availability(extract_passages, request)
+        if evidence.get("status") == "ACCESS_FAILED":
+            return {
+                **evidence,
+                "search_executed": False,
+                "supporting_passages": [],
+                "ratio_candidate_located": False,
+                "ratio_review_status": "PENDING_HUMAN_REVIEW",
+            }
         if evidence.get("identity_status") != "VERIFIED_IDENTITY":
             return {
                 "status": "PROPOSAL_UNAVAILABLE_IDENTITY_UNVERIFIED",
