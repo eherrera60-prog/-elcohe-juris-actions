@@ -311,9 +311,9 @@ async def portal(request: Request):
             f"<input type='hidden' name='csrf' value='{csrf}'>"
             "<button>Activar cliente M2M</button></form>")
     from legal_generation_165 import configured, PUBLIC_TOPICS, can_generate_draft
-    pilot = ("<button name='generate' value='1'>Generar orientación piloto (envío externo autorizado)</button>"
+    pilot = ("<button name='generate' value='1'>Generar orientación metodológica (envío externo autorizado)</button>"
              if session.get("role") == "admin" and configured() else "")
-    draft = ("<button name='generate' value='2'>Generar borrador conceptual (envío externo autorizado)</button>" if can_generate_draft(session) else "")
+    draft = ("<button name='generate' value='2'>Generar borrador jurídico conceptual (envío externo autorizado)</button>" if can_generate_draft(session) else "")
     topics = ("<details><summary>Consultas habilitadas para orientación externa</summary><ul>" + "".join("<li>" + escape(q) + "</li>" for q in PUBLIC_TOPICS) + "</ul></details>" if pilot or draft else "")
     return app_page("<section><h2>Preparar contexto jurídico</h2>"
         "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. Al elegir generación externa autoriza el envío de la consulta pública y extractos de documentos judiciales públicos al proveedor; no introduzca expedientes reales. "
@@ -513,6 +513,65 @@ def render_mode_protocol(result):
         "</section>"
     )
 
+def generation_failure_explanation(reason):
+    explanations = {
+        "DOCUMENTARY_LINK_MISMATCH":
+            "El borrador fue rechazado porque un fragmento citado no coincide con el texto documental suministrado.",
+        "DOCUMENTARY_LINK_MISSING":
+            "El borrador fue rechazado porque faltan vínculos literales para algunas evidencias textuales.",
+        "INVALID_DOCUMENTARY_LINKS":
+            "La estructura de los vínculos documentales no cumple los controles establecidos.",
+        "UNSUPPORTED_LEGAL_REFERENCE":
+            "El borrador contiene referencias jurídicas sin respaldo documental suficiente.",
+        "OUTPUT_ID_UNAUTHORIZED":
+            "La respuesta contiene identificadores ajenos al catálogo autorizado.",
+        "PROVIDER_TIMEOUT":
+            "El proveedor externo no respondió dentro del tiempo establecido.",
+        "PROVIDER_REFUSAL":
+            "El proveedor externo no produjo una respuesta admisible.",
+        "OUTPUT_LIMIT":
+            "La respuesta alcanzó el límite de extensión autorizado.",
+        "INVALID_JSON":
+            "El proveedor devolvió una respuesta con formato no válido.",
+        "INVALID_OUTPUT":
+            "La respuesta externa no superó los controles de estructura.",
+        "EMPTY_OUTPUT":
+            "El proveedor externo no devolvió contenido utilizable.",
+        "TRANSPORT_ERROR":
+            "No fue posible completar la comunicación con el proveedor externo.",
+    }
+
+    if not reason:
+        return ""
+
+    if reason.startswith("HTTP_"):
+        return "El proveedor externo devolvió un error de servicio."
+
+    return explanations.get(
+        reason,
+        "La respuesta externa no superó los controles establecidos."
+    )
+
+
+def documentary_audit_explanation(audit):
+    status = (audit or {}).get("status")
+
+    if status == "LITERAL_LINKS_MATCHED":
+        return (
+            "Los fragmentos vinculados coinciden literalmente "
+            "con los textos suministrados. No acredita vigencia, "
+            "pertinencia ni corrección jurídica."
+        )
+
+    if status == "INVALID_LINKS":
+        return "Los vínculos documentales presentan una estructura inválida."
+
+    return (
+        "Cotejo documental pendiente o insuficiente. "
+        "No se presume respaldo jurídico de las afirmaciones."
+    )
+
+
 def render_context(result, actor):
     """Display evidence without treating candidate OCR as certified law."""
     def e(value):
@@ -600,7 +659,7 @@ def render_context(result, actor):
     admin = actor.get("role") == "admin"
     pilot = result.get("generation_pilot") if admin or (result.get("generation_pilot") or {}).get("draft") is True else None
     generated = bool(pilot and pilot.get("generation_executed") is True)
-    notice = ("Orientación externa generada; el motor documental no certifica conclusiones." if generated else "No se ha ejecutado generación de respuestas en el motor documental.")
+    notice = ("Respuesta externa generada; el motor documental no certifica conclusiones." if generated else "No se ha ejecutado generación de respuestas en el motor documental.")
     parts = ["<section><h2>Contexto recuperado</h2><p>" + e(result.get("query")) +
              "</p><p>Modo: " + e(result.get("mode")) + "</p>"
              "<p class='notice'>Material sujeto a revisión profesional. " + notice + "</p>"
@@ -629,6 +688,13 @@ def render_context(result, actor):
             for item in norm.get("items", []):
                 local_refs += "<p>" + e(item.get("title")) + " · artículo " + e(item.get("article")) + " · evidencia documental; revisar verificación abajo.</p>"
             local_refs += "<p>Conocimiento interno: " + e(knowledge.get("count", 0)) + " referencias. Consulte las decisiones candidatas en Jurisprudencia. No se presume que el proveedor haya utilizado estas referencias.</p>"
+        failure_notice = ""
+        if not generated and pilot.get("failure_reason"):
+            failure_notice = (
+                "<p class='notice'>" +
+                e(generation_failure_explanation(pilot["failure_reason"])) +
+                " El contexto recuperado permanece disponible para revisión.</p>"
+            )
         answer = pilot.get("text") or ""
         # Replace only known outbound identifiers with their human-readable labels.
         for ref in pilot.get("reference_metadata", []):
@@ -640,9 +706,9 @@ def render_context(result, actor):
                 answer = answer.replace(ref["id"], label)
         parts.insert(1, "<section><h2>" + ("Estado de generación" if not generated else "Borrador conceptual sujeto a verificación" if pilot.get("draft") else "Orientación generativa piloto") + "</h2><p>" +
                      e(labels.get(pilot.get("status"), "Estado no reconocido")) + (" · Código: " + e(pilot["failure_reason"]) if admin and pilot.get("failure_reason") else "") +
-                     "</p><div class='generated'>" + e(answer) + "</div><p>Referencias: " +
+                     "</p>" + failure_notice + "<div class='generated'>" + e(answer) + "</div><p>Referencias: " +
                      ("; ".join(refs) or "Sin referencias vinculadas") +
-                     "</p>" + ("<p>Cotejo literal de referencias: " + e((pilot.get("documentary_audit") or {}).get("status", "REVIEW_REQUIRED")) + ". No equivale a auditoría semántica.</p>" if generated else "") + local_refs + "<p>No certificada; revisión profesional obligatoria.</p></section>")
+                     "</p>" + ("<p>Cotejo literal de referencias: " + e(documentary_audit_explanation(pilot.get("documentary_audit"))) + ". No equivale a auditoría semántica.</p>" if generated else "") + local_refs + "<p>No certificada; revisión profesional obligatoria.</p></section>")
     recovery = result.get("normative_recovery_summary") or {}
     if recovery:
         parts.append(

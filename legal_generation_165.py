@@ -223,6 +223,48 @@ def audit_reference_coverage(output, evidence):
             for article in re.findall(r'\d+(?:-[a-z0-9]+)?', match.group(1), re.I):
                 if not any(number in law_numbers(e.get('title', '')) and e.get('instrument_type') != 'reglamento' and not re.search(r'\breglamento\b', e.get('title', ''), re.I) and str(e.get('article', e.get('article_candidate', ''))).upper() == article.upper() and e.get('text') for e in items):
                     missing.append(f'{number}:art.{article}')
+    # Screen explicit article-to-code associations.
+    import unicodedata
+
+    def normalize_code(value):
+        value = unicodedata.normalize("NFKD", value.casefold())
+        return " ".join(
+            "".join(c for c in value if not unicodedata.combining(c)).split()
+        )
+
+    code_pattern = (
+        r"\s+del\s+(c[oó]digo\s+"
+        r"(?:de\s+procedimiento\s+civil|procesal\s+penal|"
+        r"de\s+comercio|de\s+trabajo|civil|penal))\b"
+    )
+
+    for match in MULTI_ARTICLE_PATTERN.finditer(answer):
+        association = re.match(
+            code_pattern, answer[match.end():], re.I
+        )
+        if not association:
+            continue
+
+        code = normalize_code(association.group(1))
+
+        for article in re.findall(
+            r"\d+(?:-[a-z0-9]+)?", match.group(1), re.I
+        ):
+            supported = any(
+                re.search(
+                    r"\b" + re.escape(code) + r"\b",
+                    normalize_code(e.get("title", ""))
+                )
+                and str(
+                    e.get("article", e.get("article_candidate", ""))
+                ).upper() == article.upper()
+                and bool(e.get("text"))
+                for e in items
+            )
+
+            if not supported:
+                missing.append(f"{code}:art.{article}")
+
     missing = sorted(set(missing))
     return {'status': 'REVIEW_REQUIRED' if missing else 'REFERENCE_SCREEN_COMPLETE',
             'unmatched_references': missing, 'semantic_verified': False}
@@ -233,7 +275,14 @@ def audit_documentary_links(output, evidence):
     by_id = {e['id']: e for e in evidence}
     cited = output['evidence_ids']
     checks = []
-    for link in output.get('documentary_links', []):
+    links = output.get('documentary_links', [])
+    if not isinstance(links, list) or len(links) > 12:
+        return {
+            'status': 'INVALID_LINKS',
+            'semantic_verified': False,
+            'checks': []
+        }
+    for link in links:
         if not isinstance(link, dict):
             return {'status': 'INVALID_LINKS', 'semantic_verified': False, 'checks': []}
         identifier, quote = link.get('id'), link.get('quote')
@@ -317,6 +366,34 @@ async def generate_pilot(context, actor, consent=False, *, draft=False):
             )
 
     prompt = json.dumps({'query': query, 'evidence': evidence}, ensure_ascii=False)
+    if draft:
+        instruction += (
+            ' Desarrolla el contenido conceptual con profundidad suficiente, '
+            'sin convertirlo en una mera lista de verificaciones. '
+            'Diferencia explicaciones doctrinales generales, hipótesis, '
+            'inferencias y fundamentos documentales disponibles. '
+            'Explica las instituciones juridicas, sus elementos, '
+            'distinciones, problemas interpretativos y consecuencias '
+            'hipoteticas mediante razonamiento conceptual. '
+            'Cuando falte evidencia admisible, identifica ese desarrollo '
+            'como explicacion doctrinal general no verificada. '
+            'No reduzcas el borrador a recomendaciones de busqueda. '
+            'No atribuyas reglas concretas al Derecho dominicano '
+            'sin respaldo documental admisible. '
+            'No inventes autores, sentencias, artículos ni citas. '
+            'Utiliza exclusivamente identificadores del catálogo recibido. '
+            'Para cada evidencia textual utilizada, copia literalmente '
+            'un fragmento continuo del campo text, sin corregirlo, '
+            'traducirlo, abreviarlo ni introducir puntos suspensivos. '
+            'No incluyas vínculos literales para referencias sin texto. '
+            'Si no utilizas evidencia, devuelve listas vacías. '
+            'Las pistas sin texto pueden identificarse como referencias '
+            'para cotejo, nunca como prueba del contenido de un articulo. '
+            'No confundas propiedad, guarda, imputacion, causalidad '
+            'ni otros conceptos juridicos cuando sean pertinentes. '
+            'La ausencia de evidencia no autoriza conclusiones certificadas.'
+        )
+
     def failed(reason):
         logger.warning("legal_generation_failed reason=%s", reason)
         return {"status": "PILOT_FAILED", "generation_executed": False,
@@ -350,8 +427,12 @@ async def generate_pilot(context, actor, consent=False, *, draft=False):
         if not isinstance(links, list) or len(links) > 12:
             return failed('INVALID_DOCUMENTARY_LINKS')
         documentary_audit = audit_documentary_links(output, evidence)
-        if documentary_audit['status'] == 'INVALID_LINKS' or any(not c['literal_match'] for c in documentary_audit['checks']):
+        if documentary_audit['status'] == 'INVALID_LINKS':
+            return failed('INVALID_DOCUMENTARY_LINKS')
+        if any(not c['literal_match'] for c in documentary_audit['checks']):
             return failed('DOCUMENTARY_LINK_MISMATCH')
+        if documentary_audit.get('missing_textual_links'):
+            return failed('DOCUMENTARY_LINK_MISSING')
         reference_audit = audit_reference_coverage(output, evidence)
         if draft and reference_audit['unmatched_references']:
             return failed('UNSUPPORTED_LEGAL_REFERENCE')

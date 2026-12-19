@@ -22,7 +22,7 @@ def test_quota_limit(monkeypatch):
 def test_render_generated():
     result = {'generation_pilot': {'status':'PILOT_GENERATED','generation_executed':True,'text':'<script>','evidence_ids':['id']}, 'legal_audit':{'evidence_catalog':{'id':{'record':{'title':'Ley 845','article':'1'}}}}}
     html = render_context(result, {'role':'admin'})
-    assert 'Orientación externa generada' in html
+    assert 'Respuesta externa generada' in html
     assert 'Ley 845 · artículo candidato 1' in html
     assert '<script>' not in html
     assert 'Orientación generativa piloto' not in render_context(result, {'role':'user'})
