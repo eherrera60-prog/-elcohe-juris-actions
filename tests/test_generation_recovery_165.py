@@ -19,7 +19,7 @@ def test_draft_provider_contract(monkeypatch):
         assert payload['response_format'] == {'type': 'json_object'}
         assert payload['store'] is False
         assert 'PRIVATE' not in request.content.decode()
-        return httpx.Response(200, json={'choices': [{'finish_reason': state['finish'], 'message': {'content': json.dumps({'text': 'Conceptos generales', 'evidence_ids': []})}}]})
+        return httpx.Response(200, json={'choices': [{'finish_reason': state['finish'], 'message': {'content': json.dumps({'text': 'Conceptos generales', 'evidence_ids': [], 'anchor_ids': []})}}]})
     monkeypatch.setattr(g.httpx, 'AsyncClient', lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
     context = {'query': g.PUBLIC_TOPICS[2], 'mode': 'DOCENTE', 'knowledge': {'items': ['PRIVATE']}}
     assert asyncio.run(g.generate_pilot(context, {'role': 'admin'}, True, draft=True))['generation_executed']

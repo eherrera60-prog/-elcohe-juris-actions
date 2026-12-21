@@ -316,7 +316,7 @@ async def portal(request: Request):
     draft = ("<button name='generate' value='2'>Generar borrador jurídico conceptual (envío externo autorizado)</button>" if can_generate_draft(session) else "")
     topics = ("<details><summary>Consultas habilitadas para orientación externa</summary><ul>" + "".join("<li>" + escape(q) + "</li>" for q in PUBLIC_TOPICS) + "</ul></details>" if pilot or draft else "")
     return app_page("<section><h2>Preparar contexto jurídico</h2>"
-        "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. Al elegir generación externa autoriza el envío de la consulta pública y extractos de documentos judiciales públicos al proveedor; no introduzca expedientes reales. "
+        "<p>Introduzca una consulta abstracta sin datos personales ni confidenciales. Al elegir generación externa autoriza el envío de la consulta pública y extractos de documentos legislativos y judiciales públicos al proveedor; no introduzca expedientes reales. "
         "La recuperación documental no constituye una respuesta jurídica generada.</p>"
         "<form method='post' action='/portal/context'>"
         f"<input type='hidden' name='csrf' value='{csrf}'>"
@@ -544,6 +544,31 @@ def generation_failure_explanation(reason):
     if not reason:
         return ""
 
+    if reason.startswith("DOCUMENTARY_ANCHOR_"):
+        return (
+            "El borrador no superó el control de anclajes "
+            "documentales autorizados. Los fragmentos "
+            "no admitidos quedan excluidos de la respuesta."
+        )
+
+    if reason == "UNEXPECTED_PROVIDER_QUOTATIONS":
+        return (
+            "El proveedor devolvió citas literales fuera "
+            "del protocolo de reconstrucción documental."
+        )
+
+    if reason == "INVALID_EVIDENCE_CATALOG":
+        return (
+            "El catálogo documental no superó los controles "
+            "de integridad previos al envío."
+        )
+
+    if reason == "OUTPUT_IDS_INVALID":
+        return (
+            "La selección de identificadores documentales "
+            "no cumple el contrato establecido."
+        )
+
     if reason.startswith("HTTP_"):
         return "El proveedor externo devolvió un error de servicio."
 
@@ -563,6 +588,12 @@ def documentary_audit_explanation(audit):
             "pertinencia ni corrección jurídica."
         )
 
+    if status == "NO_TEXTUAL_ANCHORS":
+        return (
+            "Desarrollo conceptual sin fragmentos documentales "
+            "vinculados. No constituye fundamentación documental."
+        )
+
     if status == "INVALID_LINKS":
         return "Los vínculos documentales presentan una estructura inválida."
 
@@ -570,6 +601,251 @@ def documentary_audit_explanation(audit):
         "Cotejo documental pendiente o insuficiente. "
         "No se presume respaldo jurídico de las afirmaciones."
     )
+
+
+
+def generation_draft_details(pilot):
+    """Display documentary support without legal certification."""
+    from html import escape
+
+    if not isinstance(pilot, dict):
+        return ""
+
+    if pilot.get("generation_executed") is not True:
+        return ""
+
+    if pilot.get("draft") is not True:
+        return ""
+
+    def e(value):
+        return escape(
+            str(value if value is not None else "—"),
+            quote=True
+        )
+
+    def records(value):
+        if not isinstance(value, list):
+            return []
+
+        return [
+            item for item in value
+            if isinstance(item, dict)
+        ]
+
+    classifications = {
+        "CONCEPTUAL_ONLY":
+            "Desarrollo doctrinal general no verificado.",
+        "CONCEPTUAL_WITH_REFERENCE_HINTS":
+            "Desarrollo conceptual con referencias pendientes de cotejo.",
+        "DOCUMENTARY_ANCHORED":
+            "Borrador con fragmentos documentales vinculados. "
+            "Su pertinencia, vigencia y aplicabilidad jurídica "
+            "permanecen sujetas a revisión.",
+    }
+
+    classification = pilot.get("draft_classification")
+
+    if classification not in classifications:
+        return ""
+
+    parts = [
+        "<p class='notice'>"
+        + e(classifications[classification])
+        + "</p>"
+    ]
+
+    selected_ids = {
+        item for item in (pilot.get("evidence_ids") or [])
+        if isinstance(item, str)
+    }
+
+    metadata = {
+        item["id"]: item
+        for item in records(pilot.get("reference_metadata"))
+        if isinstance(item.get("id"), str)
+        and item["id"] in selected_ids
+    }
+
+    links = [
+        item
+        for item in records(pilot.get("documentary_links"))
+        if isinstance(item.get("id"), str)
+        and item["id"] in selected_ids
+        and isinstance(item.get("quote"), str)
+        and item["quote"].strip()
+    ]
+
+    if classification == "DOCUMENTARY_ANCHORED" and links:
+        parts.append(
+            "<details><summary>Fragmentos documentales "
+            "reconstruidos</summary>"
+            "<p>El cotejo literal no certifica la interpretación "
+            "jurídica ni la pertinencia del fragmento.</p>"
+        )
+
+        for link in links:
+            record = metadata.get(link["id"], {})
+
+            title = (
+                record.get("title")
+                or "Evidencia documental vinculada"
+            )
+
+            article = (
+                record.get("article")
+                or record.get("article_candidate")
+            )
+
+            parts.append(
+                "<article><p>"
+                + e(title)
+                + (" · artículo " + e(article) if article else "")
+                + "</p>"
+            )
+
+            if record.get("start_page") is not None:
+                parts.append(
+                    "<p>Página inicial de la evidencia: "
+                    + e(record["start_page"])
+                    + "</p>"
+                )
+
+            if record.get("source_url"):
+                parts.append(
+                    "<p>Fuente registrada: "
+                    + e(record["source_url"])
+                    + "</p>"
+                )
+
+            parts.append(
+                "<blockquote>"
+                + e(link["quote"])
+                + "</blockquote></article>"
+            )
+
+        parts.append("</details>")
+
+    hints = [
+        item
+        for item in records(pilot.get("reference_hints"))
+        if isinstance(item.get("id"), str)
+        and item["id"] not in selected_ids
+    ]
+
+    if hints:
+        parts.append(
+            "<h3>Referencias pendientes de cotejo</h3>"
+            "<p>No constituyen fundamentos documentales "
+            "del borrador ni acreditan el contenido, "
+            "la vigencia o la aplicabilidad de las normas "
+            "y decisiones mencionadas.</p><ul>"
+        )
+
+        for hint in hints:
+            title = (
+                hint.get("title")
+                or "Referencia pendiente de identificación"
+            )
+
+            article = (
+                hint.get("article")
+                or hint.get("article_candidate")
+            )
+
+            parts.append(
+                "<li>"
+                + e(title)
+                + (
+                    " · artículo candidato " + e(article)
+                    if article else ""
+                )
+                + "</li>"
+            )
+
+        parts.append("</ul>")
+
+    parts.append(
+        "<p>No existe certificación jurídica automática. "
+        "La revisión profesional permanece obligatoria.</p>"
+    )
+
+    return "".join(parts)
+
+
+def administrative_context_view(result):
+    """Preserve administrative diagnostics without raw generation IDs."""
+    view = dict(result)
+
+    pilot = result.get("generation_pilot")
+
+    if not isinstance(pilot, dict):
+        return view
+
+    allowed_fields = (
+        "status",
+        "generation_executed",
+        "provider_request_attempted",
+        "draft",
+        "draft_classification",
+        "failure_reason",
+        "review_required",
+        "semantic_verification_executed",
+        "automatic_legal_certification",
+        "legal_applicability_verified",
+    )
+
+    summary = {
+        key: pilot[key]
+        for key in allowed_fields
+        if key in pilot
+        and isinstance(pilot[key], (str, bool, int, float, type(None)))
+    }
+
+    for source, target in (
+        ("evidence_ids", "selected_evidence_count"),
+        ("reference_hints", "reference_hint_count"),
+        ("documentary_links", "documentary_link_count"),
+        ("reference_metadata", "reference_metadata_count"),
+    ):
+        value = pilot.get(source)
+
+        summary[target] = (
+            len(value) if isinstance(value, list) else 0
+        )
+
+    for name in ("documentary_audit", "reference_audit"):
+        audit = pilot.get(name)
+
+        if isinstance(audit, dict):
+            summary[name] = {
+                key: audit[key]
+                for key in (
+                    "status",
+                    "semantic_verified",
+                    "review_required",
+                    "verification_executed",
+                )
+                if key in audit
+                and isinstance(
+                    audit[key],
+                    (str, bool, int, float, type(None))
+                )
+            }
+
+            for field in (
+                "checks",
+                "missing_textual_links",
+                "missing_references",
+                "unsupported_references",
+            ):
+                value = audit.get(field)
+
+                if isinstance(value, list):
+                    summary[name][field + "_count"] = len(value)
+
+    view["generation_pilot"] = summary
+
+    return view
 
 
 def render_context(result, actor):
@@ -659,7 +935,25 @@ def render_context(result, actor):
     admin = actor.get("role") == "admin"
     pilot = result.get("generation_pilot") if admin or (result.get("generation_pilot") or {}).get("draft") is True else None
     generated = bool(pilot and pilot.get("generation_executed") is True)
-    notice = ("Respuesta externa generada; el motor documental no certifica conclusiones." if generated else "No se ha ejecutado generación de respuestas en el motor documental.")
+    if generated:
+        notice = (
+            "Respuesta externa generada; "
+            "el motor documental no certifica conclusiones."
+        )
+    elif pilot and pilot.get("provider_request_attempted") is True:
+        notice = (
+            "Se intentó la generación externa, pero no se "
+            "obtuvo una respuesta admisible."
+        )
+    elif pilot and pilot.get("provider_request_attempted") is False:
+        notice = (
+            "No se inició el envío al proveedor externo."
+        )
+    else:
+        notice = (
+            "No se ha ejecutado generación de respuestas "
+            "en el motor documental."
+        )
     parts = ["<section><h2>Contexto recuperado</h2><p>" + e(result.get("query")) +
              "</p><p>Modo: " + e(result.get("mode")) + "</p>"
              "<p class='notice'>Material sujeto a revisión profesional. " + notice + "</p>"
@@ -688,6 +982,8 @@ def render_context(result, actor):
             for item in norm.get("items", []):
                 local_refs += "<p>" + e(item.get("title")) + " · artículo " + e(item.get("article")) + " · evidencia documental; revisar verificación abajo.</p>"
             local_refs += "<p>Conocimiento interno: " + e(knowledge.get("count", 0)) + " referencias. Consulte las decisiones candidatas en Jurisprudencia. No se presume que el proveedor haya utilizado estas referencias.</p>"
+        draft_details = generation_draft_details(pilot)
+
         failure_notice = ""
         if not generated and pilot.get("failure_reason"):
             failure_notice = (
@@ -704,11 +1000,11 @@ def render_context(result, actor):
                 label += " · artículo " + str(article)
             if ref.get("id"):
                 answer = answer.replace(ref["id"], label)
-        parts.insert(1, "<section><h2>" + ("Estado de generación" if not generated else "Borrador conceptual sujeto a verificación" if pilot.get("draft") else "Orientación generativa piloto") + "</h2><p>" +
+        parts.insert(1, "<section><h2>" + ("Estado de generación" if not generated else ("Borrador con respaldo documental sujeto a revisión" if pilot.get("draft_classification") == "DOCUMENTARY_ANCHORED" else "Borrador conceptual sujeto a verificación") if pilot.get("draft") else "Orientación generativa piloto") + "</h2><p>" +
                      e(labels.get(pilot.get("status"), "Estado no reconocido")) + (" · Código: " + e(pilot["failure_reason"]) if admin and pilot.get("failure_reason") else "") +
                      "</p>" + failure_notice + "<div class='generated'>" + e(answer) + "</div><p>Referencias: " +
                      ("; ".join(refs) or "Sin referencias vinculadas") +
-                     "</p>" + ("<p>Cotejo literal de referencias: " + e(documentary_audit_explanation(pilot.get("documentary_audit"))) + ". No equivale a auditoría semántica.</p>" if generated else "") + local_refs + "<p>No certificada; revisión profesional obligatoria.</p></section>")
+                     "</p>" + ("<p>Cotejo literal de referencias: " + e(documentary_audit_explanation(pilot.get("documentary_audit"))) + ". No equivale a auditoría semántica.</p>" if generated else "") + draft_details + local_refs + "<p>No certificada; revisión profesional obligatoria.</p></section>")
     recovery = result.get("normative_recovery_summary") or {}
     if recovery:
         parts.append(
@@ -821,8 +1117,9 @@ def render_context(result, actor):
                  e(knowledge.get("count", 0)) + " · Evidencias: " + e(audit.get("evidence_count", 0)) +
                  "</p><p>La recuperación no equivale a certificación jurídica.</p>")
     if admin:
+        administrative_view = administrative_context_view(result)
         parts.append("<details><summary>Información técnica administrativa</summary><pre>" +
-                     e(json.dumps(result, ensure_ascii=False, indent=2, default=str)) + "</pre></details>")
+                     e(json.dumps(administrative_view, ensure_ascii=False, indent=2, default=str)) + "</pre></details>")
     parts.append("</section>")
     rendered_context = ("".join(parts))
     return render_mode_protocol(result) + rendered_context
