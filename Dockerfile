@@ -8,7 +8,7 @@ COPY reasoning_scope_165.py ./
 COPY normative_engine_165.py ./
 COPY normative_registry_165.py normative_assessment_165.py ./
 COPY portal_normative_165.py ./
-COPY legal_audit_165.py legal_generation_165.py ./
+COPY legal_audit_165.py legal_generation_165.py documentary_anchors_165.py ./
 COPY adversarial_engine_165.py ./
 COPY normative_import_mcp_165.py ./
 COPY normative_ocr_165.py ./
@@ -18,5 +18,8 @@ COPY public_normative_bridge_165.py /app/public_normative_bridge_165.py
 COPY public_juris_bridge_165.py /app/public_juris_bridge_165.py
 COPY public_legislative_sources_165.py /app/public_legislative_sources_165.py
 COPY public_normative_archive_165.py /app/public_normative_archive_165.py
+
+# Validate generation dependencies before deployment.
+RUN python -c "import documentary_anchors_165; import legal_generation_165"
 
 CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]
