@@ -1597,3 +1597,143 @@ def clean_interleaved_legislative_headers(text):
     return _clean_legislative_headers_extended(
         _clean_legislative_headers_previous(text)
     )
+
+
+
+# XIII-B.7.3.2-C.8
+# Explicit documentary extension; disabled by default.
+
+_locate_instrument_article_before_documentary_c8 = (
+    locate_instrument_article
+)
+
+def locate_instrument_article(
+    pages, kind, number, article, *,
+    documentary_service=None,
+    documentary_source_path=None,
+):
+    original = _locate_instrument_article_before_documentary_c8
+
+    if documentary_service is None:
+        if documentary_source_path is not None:
+            raise ValueError("DOCUMENTARY_SERVICE_REQUIRED")
+        return original(pages, kind, number, article)
+
+    if documentary_source_path is None:
+        raise ValueError("DOCUMENTARY_SOURCE_REQUIRED")
+
+    from documentary_source_binding_165 import (
+        BoundDocumentaryService,
+    )
+
+    if type(documentary_service) is not BoundDocumentaryService:
+        raise ValueError("INVALID_DOCUMENTARY_SERVICE")
+
+    return documentary_service.locate(
+        pages=pages,
+        kind=kind,
+        number=number,
+        article=article,
+        source_path=documentary_source_path,
+        original_locator=original,
+    )
+
+
+# C.10.8.8: conservative structural recovery for Law 845.
+# Only active when a unique explicit legislative heading and the complete
+# ordered outer sequence are present. Never changes document authority.
+_c1088_previous_locator = locate_instrument_article
+_c1088_previous_identity = identify_instrument
+
+def _c1088_845_structure(pages):
+    import unicodedata
+    text = "\n".join(p["text"] for p in pages)
+    def fold(s):
+        return "".join(c for c in unicodedata.normalize("NFKD", s.lower()) if not unicodedata.combining(c))
+    # A descriptive title and a legislative heading are not two instruments.
+    headers = list(INSTRUMENT_HEADER.finditer(text))
+    legislative = []
+    for h in headers:
+        if fold(h.group(1)) != "ley" or normalize_instrument_number(h.group(2)) != "845":
+            continue
+        prefix = fold(text[:h.start()])
+        if re.search(r"el\s+congreso\s+nacional\s+en\s+nombre\s+de\s+la\s+republica\s+ha\s+dado\s+la\s+siguiente\s+ley\s*$", prefix):
+            legislative.append(h)
+    if len(legislative) != 1:
+        return None
+    head = legislative[0]
+    closure = LEGISLATIVE_CLOSURE.search(text, head.end())
+    end = closure.start() if closure is not None else len(text)
+    # Reject competing instrument headings, even if the outer sequence appears.
+    if any(fold(h.group(1)) != "ley" or normalize_instrument_number(h.group(2)) != "845" for h in headers if h.start() < end):
+        return None
+    if len([h for h in headers if h.start() < head.start()]) > 1:
+        return None
+    if any(head.end() <= h.start() < end for h in headers):
+        return None
+    patterns = {
+        1:r"se\s+modifican\s+los\s+articulos\s+del\s+co\s*digo\s+de\s+procedimiento\s+civil",
+        2:r"se\s+agrega\s+el\s+parrafo\s+11\s+al\s+articulo\s+(?:1|i)\s+del\s+codigo\s+de\s+procedimiento\s+civil",
+        3:r"se\s+agrega\s+un\s+parrafo\s+al\s+articulo\s+83\s+del\s+codigo\s+de\s+procedimiento\s+civil",
+        4:r"el\s+articulo\s+16\s+del\s+codigo\s+civil\s+queda\s+enmendado",
+        5:r"se\s+modifica\s+el\s+articulo\s+45\s+de\s+la\s+ley\s+de\s+organizacion\s+judicial",
+        6:r"se\s+modifica\s+el\s+articulo\s+631\s+del\s+codigo\s+de\s+comercio",
+        7:r"se\s+modifica\s+el\s+articulo\s+1003\s*,?\s*del\s+codigo\s+de\s+procedimiento\s+civil",
+        8:r"la\s+fianza\s+a\s+que\s+se\s+refiere\s+el\s+articulo\s+12\s+de\s+la\s+ley\s+de\s+casacion",
+        9:r"quedan\s+derogados\s+los\s+articulos",
+        10:r"los\s+plazos\s+establecidos\s+en\s+la\s+presente\s+ley",
+        11:r"la\s+presente\s+ley\s+entr\s*ara\s+en\s+vigor",
+    }
+    selected=[]
+    for h in documentary_article_headings(text, historical=True):
+        if not head.end() <= h.start() < end or not h.group(1).isdigit():
+            continue
+        n=int(h.group(1)); pattern=patterns.get(n)
+        following=fold(text[h.end(1):h.end(1)+400]).lstrip(" \t\n.,:–—-")
+        if pattern and re.match(pattern,following):
+            selected.append((n,h.start()))
+    if [n for n,_ in selected] != list(range(1,12)):
+        return None
+    # The registry strips the legislative closure before calling the locator.
+    # Accept that bounded input only if the full terminal formula is explicit.
+    terminal = " ".join(fold(text[selected[-1][1]:end]).split())
+    if not re.fullmatch(r"art(?:iculo)?\.?\s+11\s*[.:-]+\s*la presente ley entr\s*ara en vigor tres meses despues de su publicacion oficial\s*\.",terminal):
+        return None
+    return text,head,selected,end
+
+def locate_instrument_article(pages, kind, number, article, *, documentary_service=None, documentary_source_path=None):
+    # Respect the existing bound-service path; never bypass its verification.
+    if documentary_service is not None or documentary_source_path is not None or str(kind).lower().strip() != "ley" or normalize_instrument_number(number) != "845":
+        return _c1088_previous_locator(pages,kind,number,article,documentary_service=documentary_service,documentary_source_path=documentary_source_path)
+    structure=_c1088_845_structure(pages)
+    if structure is None:
+        return _c1088_previous_locator(pages,kind,number,article)
+    text,head,selected,closure=structure
+    target=str(article).strip()
+    if target not in {str(n) for n,_ in selected}:
+        return _c1088_previous_locator(pages,kind,number,article)
+    offsets=[]; position=0
+    for p in pages:
+        offsets.append((position,p["page"])); position += len(p["text"])+1
+    def page_at(pos):
+        return next(n for offset,n in reversed(offsets) if offset<=pos)
+    index=int(target)-1; start=selected[index][1]; end=selected[index+1][1] if index<10 else closure
+    passage=text[start:end].rstrip(); last=start+len(passage)-1
+    truncated=len(passage)>12000
+    return result("ARTICLE_CANDIDATE", article=target,count=1,instrument_type="ley",instrument_number="845",
+        instrument_candidate={"page":page_at(head.start()),"offset":head.start()-next(o for o,n in reversed(offsets) if o<=head.start()),"heading":head.group(0).strip()},
+        following_instrument_detected=False,structural_cotejo_only=True,article_recovery_complete=False,
+        candidates=[{"article":target,"start_page":page_at(start),"end_page":page_at(last),"text":passage[:12000],"truncated":truncated,"technical_truncation":truncated,"article_recovery_complete":False,"documentary_completeness_status":"TECHNICALLY_TRUNCATED" if truncated else "DOCUMENTARY_COMPLETENESS_PENDING_REVIEW","following_article_detected":index<10}])
+
+
+def identify_instrument(pages, kind, number):
+    if str(kind).lower().strip() == "ley" and normalize_instrument_number(number) == "845":
+        structure=_c1088_845_structure(pages)
+        if structure is not None:
+            _,head,_,_=structure
+            position=0
+            for page in pages:
+                if position <= head.start() < position+len(page["text"])+1:
+                    return result("INSTRUMENT_CANDIDATE", instrument_type="ley", instrument_number="845", count=1, candidates=[{"page":page["page"],"offset":head.start()-position,"heading":head.group(0).strip()}], structural_cotejo_only=True)
+                position+=len(page["text"])+1
+    return _c1088_previous_identity(pages,kind,number)

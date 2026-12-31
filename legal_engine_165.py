@@ -1089,3 +1089,165 @@ def external_search_required(query, enriched, usable):
 
     # Thematic research also contrasts already recovered local decisions.
     return True
+
+
+# Experimental C.10.3 entry point.
+# The ordinary entry point and its signature remain unchanged.
+
+async def prepare_context_integrated_documentary(
+    query, mode, actor, limit=6, claims=None,
+    document=None, findings=None, review_level="INTEGRAL",
+    *,
+    documentary_references=None,
+    documentary_retriever=None,
+    documentary_enabled=False
+):
+    if documentary_enabled is not False:
+        raise PermissionError("LEGACY_DOCUMENTARY_ENTRY_DISABLED")
+    return await prepare_context_integrated(
+        query, mode, actor, limit, claims, document, findings, review_level
+    )
+
+
+async def prepare_context_integrated_scoped_documentary(
+    query, mode, actor, limit=6, claims=None,
+    document=None, findings=None, review_level="INTEGRAL",
+    *,
+    documentary_references=None,
+    documentary_enabled=False
+):
+    if documentary_enabled is not False:
+        raise PermissionError("LEGACY_DOCUMENTARY_ENTRY_DISABLED")
+    return await prepare_context_integrated(
+        query, mode, actor, limit, claims, document, findings, review_level
+    )
+
+
+async def prepare_context_integrated_authenticated_documentary(
+    query, mode, actor, limit=6, claims=None,
+    document=None, findings=None, review_level="INTEGRAL",
+    *,
+    documentary_references=None,
+    documentary_enabled=False
+):
+    if documentary_enabled is not False:
+        raise PermissionError("LEGACY_DOCUMENTARY_ENTRY_DISABLED")
+    return await prepare_context_integrated(
+        query, mode, actor, limit, claims, document, findings, review_level
+    )
+
+
+async def prepare_internal_documentary_context(
+    request,
+    query,
+    mode,
+    *,
+    token,
+    documentary_references,
+    limit=6,
+):
+    """Internal only. Never register as an MCP or REST tool."""
+    import asyncio
+
+    from documentary_authority_165 import (
+        authenticated_documentary_request,
+        seal,
+        consume,
+    )
+    from documentary_context_bridge_165 import (
+        normalize_references,
+    )
+    from documentary_secure_context_165 import validate_extension, validate_tree
+    from documentary_classification_165 import require_restricted_classification
+    from documentary_binding_guard_165 import validate_registered_binding
+    from normative_registry_165 import (
+        retrieve_normative_evidence,
+    )
+
+    references = normalize_references(
+        documentary_references
+    )
+
+    async with authenticated_documentary_request(
+        request,
+        token=token,
+    ) as actor:
+
+        context = await prepare_context_integrated(
+            query,mode,actor,limit=limit
+        )
+
+        if not isinstance(context,dict):
+            raise ValueError("INVALID_LEGAL_CONTEXT")
+
+        if "documentary_extension" in context:
+            raise ValueError("DOCUMENTARY_CONTEXT_ALREADY_PRESENT")
+
+        results = []
+
+        for reference in references:
+
+            law = reference["instrument_number"]
+            article = reference["article"]
+
+            evidence = await asyncio.to_thread(
+                retrieve_normative_evidence,
+                f"Articulo {article} de la Ley {law}-78",
+                actor,
+                documentary_enabled=True,
+            )
+
+            if not isinstance(evidence, dict):
+                raise ValueError("INVALID_REGISTRY_RESPONSE")
+
+            extension = evidence.get(
+                "documentary_extension"
+            )
+
+            if extension is not None:
+
+                extension = validate_extension(extension)
+                require_restricted_classification(extension)
+                binding = extension.get("registered_binding")
+                require_restricted_classification(binding)
+                if (
+                    binding.get("instrument_type") != "ley"
+                    or str(binding.get("instrument_number")) != str(law)
+                    or str(binding.get("article")) != str(article)
+                ):
+                    raise ValueError("DOCUMENTARY_REFERENCE_MISMATCH")
+                # Recheck the binding and metadata at the orchestration boundary;
+                # no second PDF extraction and no upgrade of verification flags.
+                extension = validate_registered_binding(
+                    reference, binding.get("version_id"), binding.get("version"),
+                    binding.get("registered_sha256"), extension,
+                )
+
+            results.append({
+                "reference":reference,
+                "status":evidence.get("status"),
+                "documentary_extension":extension,
+            })
+
+        payload = {
+            "results":results,
+            "visibility":"ADMIN",
+            "external_transfer_authorized":False,
+            "persistent_index_authorized":False,
+            "article_verified":False,
+            "official_source_verified":False,
+            "vigency_verified":False,
+            "automatic_legal_certification":False,
+            "review_required":True,
+        }
+
+        validate_tree(payload)
+        require_restricted_classification(payload)
+        envelope = seal(actor,payload)
+
+        context = dict(context)
+        context["documentary_extension"] = consume(
+            actor,envelope
+        )
+
+        return context

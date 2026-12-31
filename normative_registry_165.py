@@ -512,7 +512,12 @@ def parse_normative_reference(query):
     }
 
 
-def retrieve_normative_evidence(query, actor):
+def retrieve_normative_evidence(query, actor, *, documentary_enabled=False):
+    if documentary_enabled is not True and documentary_enabled is not False:
+        raise ValueError("INVALID_DOCUMENTARY_ACTIVATION")
+    if documentary_enabled is True:
+        from documentary_authority_165 import require_authority
+        require_authority(actor)
     from normative_engine_165 import locate_instrument_article
 
     if (
@@ -656,6 +661,32 @@ def retrieve_normative_evidence(query, actor):
                 reference["article"], sha, url, historical[1])
         else:
             result = {"status": "HISTORICAL_PROVENANCE_REVIEW_REQUIRED", "candidates": []}
+
+
+    # C10.1: separate, explicitly enabled documentary channel.
+    # Never insert alternative editions into ordinary items.
+    if documentary_enabled is True:
+        from documentary_registry_bridge_165 import (
+            recover_complementary_documentary,
+        )
+        try:
+            extension = recover_complementary_documentary(
+                reference,
+                actor,
+                sha,
+                enabled=True,
+            )
+        except (ValueError, OSError, TypeError, KeyError):
+            extension = None
+            if actor.get("role") == "admin" and actor.get("sub"):
+                response["documentary_extension_status"] = (
+                    "DOCUMENTARY_COMPLEMENT_UNAVAILABLE"
+                )
+        if extension is not None:
+            from documentary_binding_guard_165 import validate_registered_binding
+            response["documentary_extension"] = validate_registered_binding(
+                reference, version_id, version, sha, extension
+            )
 
     response["status"] = result["status"]
 
@@ -3763,3 +3794,248 @@ def get_normative_inventory(
             for row in rows[:limit]
         ]
     }
+
+
+# C.10.9.4 — complementary documentary registration, isolated from primary versions.
+# An independently registered transcription never becomes a normative version,
+# a reviewable article in the principal registry, or a source for generation.
+_C1094_DIGITAL_SHA = '38198f18e8ce1da47e004c3f589184d4559b3f92bd44fe9ce02933e592f04a5e'
+_C1094_HISTORICAL_SHA = '9013ae3f0731b2b0416c1357f3772b236ceb0b2a22525c6fda8e5f6d3b1a91e3'
+_C1094_PROVENANCE = {
+    'source_role': 'STRUCTURAL_COMPLEMENTARY_REVIEW_ONLY',
+    'source_type': 'DIGITAL_TRANSCRIPTION_UNVERIFIED',
+    'source_origin': 'PDF digital suministrado por el usuario; identidad editorial binaria no acreditada.',
+    'reference_url': 'https://docs.republica-dominicana.justia.com/nacionales/leyes/ley-845.pdf',
+    'government_reference_url': 'https://www.consultoria.gov.do/api/document/3313573',
+    'discrepancy': 'Cotejo previo reportado: «personales y mobiliarias» / «personales o mobiliarias». Concordancia íntegra no certificada.',
+    'visibility': 'ADMIN',
+    'review_required': True,
+}
+_C1094_SPANS = ((1,5),(5,5),(5,5),(5,5),(5,5),(5,5),(5,6),(6,6),(6,6),(6,6),(6,6))
+_C1094_TABLE = 'public.elcohe_normative_complementary_sources'
+# Explicit migration only. Do NOT append this DDL to SCHEMA or execute it on normal reads.
+C1094_COMPLEMENTARY_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS public.elcohe_normative_complementary_sources (
+    source_sha256 TEXT PRIMARY KEY CHECK (source_sha256 ~ '^[0-9a-f]{64}$'),
+    historical_version_id BIGINT NOT NULL REFERENCES public.elcohe_normative_versions(id),
+    historical_sha256 TEXT NOT NULL CHECK (historical_sha256 ~ '^[0-9a-f]{64}$'),
+    original_pdf BYTEA NOT NULL,
+    page_count INTEGER NOT NULL CHECK (page_count BETWEEN 1 AND 2000),
+    pages JSONB NOT NULL CHECK (jsonb_typeof(pages)='array'),
+    article_candidates JSONB NOT NULL CHECK (jsonb_typeof(article_candidates)='object'),
+    provenance JSONB NOT NULL CHECK (jsonb_typeof(provenance)='object' AND provenance->>'visibility'='ADMIN'),
+    registration_run TEXT NOT NULL CHECK (registration_run ~ '^[0-9a-f]{32}$'),
+    registered_by TEXT NOT NULL CHECK (length(registered_by)>0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (source_sha256<>historical_sha256),
+    CHECK (jsonb_array_length(pages)=page_count)
+)'''
+
+
+def _c1094_require(condition, code):
+    if not condition:
+        raise ValueError(code)
+
+
+def _c1094_permitted(actor):
+    return (isinstance(actor, dict) and isinstance(actor.get('sub'), str)
+            and bool(actor['sub'].strip()) and (actor.get('role') == 'admin'
+            or (actor.get('role') == 'user' and actor.get('knowledge_read_restricted') is True)))
+
+
+def build_complementary_package_845(pdf):
+    """Use the validated native extraction and corrected legislative locator.
+
+    The index is private and keyed by article. It is NOT the ordinary article
+    index, a verified transcription, or a grant of external-transfer rights.
+    """
+    from normative_engine_165 import locate_instrument_article
+    _c1094_require(isinstance(pdf, bytes) and len(pdf) == 22625
+                  and hashlib.sha256(pdf).hexdigest() == _C1094_DIGITAL_SHA,
+                  'C1094_DIGITAL_SOURCE_IDENTITY_MISMATCH')
+    extracted = extract_pages(pdf)
+    _c1094_require(len(extracted) == 7, 'C1094_DIGITAL_PAGE_COUNT')
+    evidence = {'sha256': _C1094_DIGITAL_SHA, 'page_count': 7,
+                'complete_document_processed': True,
+                'pages': [{**p, 'extraction_method': 'DIRECT_TEXT'} for p in extracted]}
+    package = validate_package(pdf, evidence, 'ley', '845')
+    _c1094_require(package['instrument_type'] == 'ley' and package['instrument_number'] == '845'
+                  and package['page_count'] == 7 and all(package.get(k) is False for k in
+                  ('official_source_verified','instrument_identity_verified','vigency_verified')),
+                  'C1094_PACKAGE_NOT_CONFORMING')
+    body = separate_legislative_closure(package['pages'])['body_pages']
+    indexed = {}
+    for n, span in enumerate(_C1094_SPANS, 1):
+        result = locate_instrument_article(body, 'ley', '845', n)
+        _c1094_require(result.get('status') == 'ARTICLE_CANDIDATE'
+                      and result.get('structural_cotejo_only') is True
+                      and result.get('review_required') is True
+                      and result.get('article_recovery_complete') is False
+                      and all(result.get(k) is False for k in ('official_host_validated',
+                          'instrument_identity_verified','article_verified','vigency_verified'))
+                      and len(result.get('candidates', [])) == 1, 'C1094_ARTICLE_STRUCTURE:'+str(n))
+        c = result['candidates'][0]
+        _c1094_require(c.get('article') == str(n) and (c['start_page'],c['end_page']) == span
+                      and c.get('article_recovery_complete') is False
+                      and c.get('truncated') is (n == 1) and 0 < len(c['text']) <= 12000,
+                      'C1094_ARTICLE_BOUNDARY:'+str(n))
+        indexed[str(n)] = {**c, 'candidate_sha256': hashlib.sha256(c['text'].encode('utf-8')).hexdigest()}
+    return {'sha256':_C1094_DIGITAL_SHA, 'page_count':7, 'pages':package['pages'],
+            'article_candidates':indexed, 'provenance':dict(_C1094_PROVENANCE)}
+
+
+def _c1094_table_exists(conn):
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.elcohe_normative_complementary_sources') IS NOT NULL")
+        return cur.fetchone()[0] is True
+
+
+def _c1094_binding(conn, *, lock=False):
+    # Resolve the same registered historical source, not a later version.
+    sql = '''SELECT v.id,v.sha256,v.original_pdf,v.page_count,v.source_type,
+                    d.id,d.title,d.visibility,v.official_source_verified,
+                    v.instrument_identity_verified,v.vigency_verified
+             FROM public.elcohe_normative_versions v
+             JOIN public.elcohe_normative_documents d ON d.id=v.document_id
+             WHERE d.instrument_type='ley' AND d.instrument_number='845'
+               AND d.active=TRUE AND d.visibility='ADMIN' AND v.sha256=%s'''
+    with conn.cursor() as cur:
+        cur.execute(sql + (' FOR UPDATE OF d,v' if lock else ''), (_C1094_HISTORICAL_SHA,))
+        rows = cur.fetchall()
+    _c1094_require(len(rows) == 1, 'C1094_HISTORICAL_BINDING_MISSING')
+    row = rows[0]
+    _c1094_require(row[1] == hashlib.sha256(bytes(row[2])).hexdigest() == _C1094_HISTORICAL_SHA
+                  and row[3:5] == (14,'HISTORICAL_SEGMENT_UNVERIFIED')
+                  and row[7:] == ('ADMIN',False,False,False), 'C1094_HISTORICAL_BINDING_MISMATCH')
+    return {'historical_version_id':row[0], 'historical_sha256':row[1],
+            'document_id':row[5], 'title':row[6]}
+
+
+def _c1094_read_row(conn):
+    with conn.cursor() as cur:
+        cur.execute('''SELECT source_sha256,historical_version_id,historical_sha256,
+                       original_pdf,page_count,pages,article_candidates,provenance,registration_run
+                       FROM public.elcohe_normative_complementary_sources WHERE source_sha256=%s''',
+                    (_C1094_DIGITAL_SHA,))
+        row = cur.fetchone()
+    return row
+
+
+def _c1094_validate_row(row,binding):
+    _c1094_require(row is not None and row[:3] == (_C1094_DIGITAL_SHA,binding['historical_version_id'],_C1094_HISTORICAL_SHA)
+                  and row[4] == 7, 'C1094_REGISTERED_SOURCE_BINDING_MISMATCH')
+    package = build_complementary_package_845(bytes(row[3]))
+    _c1094_require(row[5:8] == (package['pages'],package['article_candidates'],package['provenance']),
+                  'C1094_STORED_COMPLEMENT_CONTENT_MISMATCH')
+    return package
+
+
+def register_complementary_source_845(conn,pdf,actor,registration_run):
+    """Explicit transaction-owned administrative action; never commits itself.
+
+    The caller must select the isolated database and own rollback/commit.
+    A previous identical registration is reused; no update or replacement.
+    """
+    require_manager(actor)
+    _c1094_require(isinstance(registration_run,str) and re.fullmatch('[0-9a-f]{32}',registration_run) is not None,
+                  'C1094_INVALID_REGISTRATION_RUN')
+    package = build_complementary_package_845(pdf)
+    binding = _c1094_binding(conn, lock=True)
+    with conn.cursor() as cur:
+        cur.execute(C1094_COMPLEMENTARY_SCHEMA)
+    existing = _c1094_read_row(conn)
+    if existing is not None:
+        _c1094_validate_row(existing,binding)
+        return {'status':'EXACT_EXISTING_COMPLEMENT_REUSED',**binding,'source_sha256':package['sha256'],
+                'pages':7,'articles':11,'registration_run':existing[-1]}
+    with conn.cursor() as cur:
+        cur.execute('''INSERT INTO public.elcohe_normative_complementary_sources
+                   (source_sha256,historical_version_id,historical_sha256,original_pdf,page_count,
+                    pages,article_candidates,provenance,registration_run,registered_by)
+                   VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s::jsonb,%s,%s)''',
+                    (package['sha256'],binding['historical_version_id'],binding['historical_sha256'],pdf,7,
+                     json.dumps(package['pages'],ensure_ascii=False),json.dumps(package['article_candidates'],ensure_ascii=False),
+                     json.dumps(package['provenance'],ensure_ascii=False),registration_run,actor['sub']))
+    _c1094_validate_row(_c1094_read_row(conn),binding)
+    return {'status':'COMPLEMENT_INSERTED_IN_TRANSACTION',**binding,'source_sha256':package['sha256'],
+            'pages':7,'articles':11,'registration_run':registration_run}
+
+
+def _c1094_candidate(conn,query,actor):
+    # The authorization test must precede every database read.
+    if not _c1094_permitted(actor):
+        return []
+    reference = parse_normative_reference(query)
+    if not reference or reference.get('instrument_type')!='ley' or reference.get('instrument_number')!='845' \
+            or reference.get('article') not in {str(i) for i in range(1,12)}:
+        return []
+    if not _c1094_table_exists(conn):
+        return []
+    row = _c1094_read_row(conn)
+    if row is None:
+        return []
+    binding = _c1094_binding(conn)
+    package = _c1094_validate_row(row,binding)
+    c = package['article_candidates'][reference['article']]
+    # The historical version is a binding, not the identity of this transcription.
+    return [{**c,'instrument_type':'ley','instrument_number':'845','title':binding['title'],
+             'historical_version_id':binding['historical_version_id'],'historical_sha256':binding['historical_sha256'],
+             'source_sha256':package['sha256'],'source_page_count':7,
+             'source_role':_C1094_PROVENANCE['source_role'],'source_type':_C1094_PROVENANCE['source_type'],
+             'declared_source_url':_C1094_PROVENANCE['reference_url'],
+             'source_discrepancy':_C1094_PROVENANCE['discrepancy'],
+             'reference_kind':'RESTRICTED_COMPLEMENTARY_DOCUMENTARY_CANDIDATE','visibility':'ADMIN',
+             'candidate_index_scope':'LOCAL_COMPLEMENTARY_ONLY','structural_cotejo_only':True,
+             'official_source_verified':False,'instrument_identity_verified':False,'article_verified':False,
+             'vigency_verified':False,'legal_applicability_verified':False,'literal_fidelity_verified':False,
+             'boundary_verified':False,'article_recovery_complete':False,'automatic_legal_certification':False,
+             'automatic_text_selection':False,'external_transfer_authorized':False,'public_exposure_authorized':False,
+             'persistent_index_authorized':False,'review_required':True}]
+
+
+def retrieve_complementary_normative_evidence(query,actor):
+    if not _c1094_permitted(actor):
+        return []
+    reference = parse_normative_reference(query)
+    if not reference or reference.get('instrument_type')!='ley' or reference.get('instrument_number')!='845' \
+            or reference.get('article') not in {str(i) for i in range(1,12)}:
+        return []
+    with connect_db() as conn:
+        return _c1094_candidate(conn,query,actor)
+
+
+_c1094_primary_retrieve_context = retrieve_normative_context
+
+def retrieve_normative_context(query,actor):
+    primary = _c1094_primary_retrieve_context(query,actor)
+    complementary = retrieve_complementary_normative_evidence(query,actor)
+    if complementary:
+        # Do not alter primary status, items, page_candidates, unresolved references
+        # or review flags. Keep the two documentary channels independent.
+        primary = {**primary,'complementary_documentary_sources':complementary,
+                   'complementary_boundary_status':'COMPLEMENTARY_STRUCTURAL_CANDIDATE_RECOVERED'}
+    return primary
+
+
+_c1094_primary_inventory = get_normative_inventory
+
+def get_normative_inventory(actor,instrument_type=None,instrument_number=None,limit=100):
+    inventory = _c1094_primary_inventory(actor,instrument_type,instrument_number,limit)
+    if (instrument_type is not None and str(instrument_type).strip().lower()!='ley') or \
+       (instrument_number is not None and str(instrument_number).strip()!='845'):
+        return inventory
+    with connect_db() as conn:
+        if not _c1094_table_exists(conn):
+            return inventory
+        row = _c1094_read_row(conn)
+        if row is None:
+            return inventory
+        binding = _c1094_binding(conn)
+        package = _c1094_validate_row(row,binding)
+    return {**inventory,'complementary_sources':[{'instrument_type':'ley','instrument_number':'845',
+            'source_sha256':package['sha256'],'historical_sha256':binding['historical_sha256'],
+            'historical_version_id':binding['historical_version_id'],'page_count':7,'indexed_candidate_count':11,
+            'source_role':_C1094_PROVENANCE['source_role'],'visibility':'ADMIN',
+            'index_constitutes_legal_verification':False,'official_source_verified':False,
+            'instrument_identity_verified':False,'vigency_verified':False,'article_verified':False,
+            'legal_applicability_verified':False,'review_required':True,'external_transfer_authorized':False}]}

@@ -19,4 +19,5 @@ COPY public_juris_bridge_165.py /app/public_juris_bridge_165.py
 COPY public_legislative_sources_165.py /app/public_legislative_sources_165.py
 COPY public_normative_archive_165.py /app/public_normative_archive_165.py
 
+COPY documentary_anchors_165.py documentary_authority_165.py documentary_binding_guard_165.py documentary_classification_165.py documentary_concordance_165.py documentary_context_bridge_165.py documentary_contextual_resolution_165.py documentary_contextual_structure_165.py documentary_engine_bridge_165.py documentary_instrument_scope_165.py documentary_legislative_structure_165.py documentary_normative_adapter_165.py documentary_optical_recovery_165.py documentary_output_guard_165.py documentary_reconstruction_165.py documentary_registry_bridge_165.py documentary_request_auth_165.py documentary_resolution_165.py documentary_secure_context_165.py documentary_selection_165.py documentary_source_binding_165.py documentary_spatial_evidence_165.py documentary_tolerant_resolution_165.py ./
 CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}"]

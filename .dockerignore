@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+*.pem
+*.key
+*.zip
+*.tar.gz
+__pycache__
+.venv*
+*.log
+*.sql
+*.dump

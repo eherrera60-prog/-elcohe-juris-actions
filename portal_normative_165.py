@@ -11,7 +11,7 @@ from html import escape
 from fastapi import Request, HTTPException
 from starlette.concurrency import run_in_threadpool
 
-from web_client_165 import router, redirect
+from web_client_165 import router, redirect, render_complementary_normative_sources
 from portal_knowledge_165 import (
     get_session,
     get_actor,
@@ -647,6 +647,7 @@ async def normative_search(request: Request):
         f"<p>Estado: {escape(result['status'])}</p>"
     )
 
+    body += render_complementary_normative_sources(result, actor)
     for item in result["items"]:
         body += (
             "<section>"
